@@ -1,0 +1,304 @@
+# AI Dev Workflow for DeepSeek Harness
+
+This bundle migrates the Cursor `ai-dev-workflow` plugin into DSH as native
+agent presets, Host tools and Web UI surfaces. The workflow keeps the original
+human gates:
+
+```
+unclear need → Planner → approved brief → Architect → Linear issues → human gate
+                                                              ↓
+                                          Builder (one per issue) → Reviewer
+```
+
+Planner is optional. A clear bug or already-decided feature can go straight to
+Architect.
+
+## What is in the bundle
+
+| Piece | Purpose |
+|---|---|
+| `cordis.patch.yml` | Preset declarations for Planner, Architect, Builder, Reviewer and Repo viewer |
+| `index.js` | Host plugin: per-workspace state, Linear + Git/GitHub adapters, `workflow_*` tools, JSON API |
+| `client.js` | Header role badge + switcher, hero launcher, Builder issue banner, role-aware right sidebar |
+| `locale/*.json` | Plugin title/description for the Plugins page |
+| `icon.svg` | Workflow glyph |
+
+The Host plugin has no npm dependencies; it uses Node built-ins and the
+credentials, tools, workspace and web-server services DSH already provides.
+
+## Agent roster
+
+| Preset | Name | Tools | Responsibility |
+|---|---|---|---|
+| `planner` | Planner | web, ask-user, todo, skill, `workflow_issues`, `workflow_issue`, `workflow_brainstorm` | Product discovery, feature map, triage, prioritization, human/external guidance, approved Architect handoff. No filesystem, no shell, no Linear writes. |
+| `architect` | Architect | read-only fs/search, working-directory, `workflow_issues`, `workflow_issue*`, `workflow_git_tree`, subagent (viewer) | Ground a requirement in the repository, design executable Linear issues with `planned_against` and Change Surface, then stop at the human gate. |
+| `builder` | Builder | full fs, shell, jobs, todo, web, present, `workflow_issue`, `workflow_review_context`, subagent (reviewer/viewer) | Implement exactly one bound Linear issue, freshness check, self-test, then a fresh independent Reviewer PASS. |
+| `reviewer` | Reviewer (subagent) | read-only fs/search, shell for non-destructive verification, `workflow_issue` | Temporary independent acceptance verification. Returns `STATUS: PASS`, `FAIL` or `BLOCKED`. |
+| `viewer` | Repo viewer (subagent) | read-only fs/search, shell for reads | Temporary focused repository investigation for Architect. Returns evidence only. |
+
+Reviewer and viewer are started through the `subagent` tool; they are not
+top-level workflow modes. Their roster entries are marked `(subagent)` so the
+preset picker makes that distinction visible.
+
+## One Planner + one Architect per Workspace
+
+The Host keys workflow state by the **registered Workspace root**, not by the
+session's current directory. `ctx.workspaceRegistry` is used for the key, so an
+Architect who `cd`s into a worktree or a subdirectory keeps the same workspace
+identity.
+
+- The first root session with preset `planner` is recorded as that workspace's
+  Planner; the first `architect` is its Architect.
+- The header menu and the hero launcher open the recorded session when it is
+  still live, instead of creating a duplicate.
+- Builders are keyed by Linear issue: `builders[SHEP-142] = sessionId`.
+  Multiple Builders can therefore coexist in one workspace.
+
+State is stored under:
+
+```
+%DSH_HOME%\ai-dev-workflow\workspaces\<sha256(workspace)>.json
+```
+
+## Using the workflow
+
+### Start a role
+
+On a blank New Session, the hero row shows **工作流 / Workflow** pills:
+`Planner`, `Architect`, `Builder`. Selecting one:
+
+- opens the canonical Planner/Architect session if one exists;
+- otherwise creates a session with that preset.
+
+You can also choose the preset from the normal preset picker, or use the role
+badge menu in a conversation header.
+
+### Which agent am I talking to?
+
+Every workflow conversation header shows a colored badge:
+
+- cyan **Planner**
+- orange **Architect**
+- green **Builder · SHEP-142**
+- purple **Reviewer**
+- gray **Repo viewer**
+
+Clicking the badge opens the workflow menu: open/start Planner, open/start
+Architect, open an existing Builder, create a new Builder from a Linear issue,
+or open the side panel.
+
+### Builder: issue-scoped
+
+Create a Builder from the workflow menu and pick a Linear issue. The Host
+records a pending handoff, the new Builder session consumes it, and the session
+shows:
+
+- a prominent banner above the composer with the issue key, state, priority,
+  title and acceptance-criteria progress;
+- previous/next issue chips in team number order;
+- a right-sidebar **Issue** tab with the full issue content, labels, project,
+  assignee, acceptance checklist and previous/next cards.
+
+The Builder persona re-reads the issue before review, so context compression
+does not weaken acceptance discipline.
+
+### Planner: feature map
+
+The right-sidebar **feature map** turns the conversation into a relationship
+graph. After each substantive turn the Planner calls `workflow_brainstorm`, which
+upserts feature points, decisions, requirements, constraints and open questions
+and links the ones that relate.
+
+- **Relations** is the default view: a force-directed dot map with a label beside
+  every point. **Timeline** lays the turns along a horizontal axis; hovering a
+  turn stretches its feature points out of the stop.
+- Hover a point for its summary. Single click or double-click jumps the
+  conversation to the head of that turn. Zoom the map with Ctrl/Cmd plus the
+  wheel; a plain wheel keeps scrolling the panel.
+- Filter by open / decided / questions, search labels and summaries, and zoom or
+  pan the canvas.
+- The footer shows when the map was last updated and the latest turn it covers.
+
+The map is stored per Planner session under the workspace state file, so it
+survives restarts but belongs to that Planner.
+
+### Architect: Git and Linear tabs
+
+The Architect side panel has two tabs:
+
+- **Linear** (default) shows the bound project: progress ring, state counts and
+  target date. Issues stay collapsed until you click **Issues**. Selecting or
+  creating a project locks the panel and every new issue to it; **Unlock** lets
+  you switch.
+- **Git** reads the local checkout at the session's current working directory:
+  branch list with local/remote classification, current branch, upstream
+  ahead/behind and dirty state, the commit graph, repository root and origin
+  remote.
+
+With a GitHub sign-in (see below) the Git tab additionally shows the
+repository's default branch, visibility, open-issue count and open pull
+requests. The branch and commit tree always comes from the local checkout, so it
+works offline and for private repositories without any token.
+
+## Connecting Linear
+
+1. In Linear: **Settings → Security & access → Personal API keys** (the panel has
+   a direct link).
+2. Open an Architect and paste the key into the Linear connect card. The value is
+   written to the DSH credential store as `LINEAR_API_KEY`; it never enters the
+   conversation.
+3. Pick the team, then pick or create the project. Choosing a project **locks**
+   the panel and every new issue to it; Architect can also do this with
+   `workflow_project`.
+4. Remove or replace the key from the same card.
+
+Environment variable `LINEAR_API_KEY` also works; the credential store value
+takes precedence while set.
+
+The Host uses Linear's GraphQL API at `https://api.linear.app/graphql`.
+Planner can only read issues. Architect issue and project writes go through
+`workflow_issue_create` / `workflow_issue_update` / `workflow_project`; the tools
+reject other roles at execution time.
+
+## Connecting GitHub (recommended: GitHub CLI)
+
+The panel resolves a GitHub token in this order and shows which source won:
+
+1. a token saved in the DSH credential store;
+2. the `GITHUB_TOKEN` environment variable;
+3. `gh auth token` from the GitHub CLI;
+4. the password stored for `github.com` in the Git credential helper.
+
+**Recommended:** install the GitHub CLI once (`winget install GitHub.cli`) and run
+`gh auth login`. That one login covers the panel *and* makes `git push` / `git
+pull` work, which is why the panel leads with it. A personal access token is
+still available under **Use a personal access token instead**, with a pre-filled
+`repo` scope link.
+
+## Human gates
+
+The migration keeps the original gates; nothing chains automatically:
+
+- Planner produces a `BEGIN ARCHITECT HANDOFF` block. The user approves it,
+  opens Architect and pastes it.
+- Architect creates/updates Linear issues and stops.
+- Builder starts only for a specific issue.
+- Builder must obtain a fresh Reviewer PASS before reporting completion.
+- Reviewer `FAIL` → Builder fixes → **new** Reviewer session. Reviewer `BLOCKED`
+  surfaces the human action.
+- A Builder may not touch `Do Not Touch` or material cross-boundary surfaces
+  without an issue update.
+
+## Mapping from Cursor
+
+| Cursor component | DSH equivalent |
+|---|---|
+| `skills/planner/SKILL.md` | `planner` preset persona |
+| `skills/architect/SKILL.md` | `architect` preset persona |
+| `skills/builder/SKILL.md` | `builder` preset persona |
+| `agents/reviewer.md` | `reviewer` preset, started through `subagent` |
+| `agents/repo-explorer.md` | `viewer` preset, started through Architect's `subagent` |
+| `rules/workflow.mdc` | Shared workflow section in the Host tools and preset personas |
+| `commands/prepare-architect-handoff.md` | Planner handoff format in the persona + approved-brief workflow |
+| `commands/setup-workflow.md` | This README and the hero launcher |
+| Planner ↔ Architect manual copy | Separate sessions; hero/menu switches without sharing context |
+| Cursor project Linear MCP | Host Linear GraphQL adapter + `workflow_issue*` tools |
+| Cursor Git/diff inspection | Host Git adapter + `workflow_git_tree` / `workflow_review_context` |
+
+## Host tools
+
+| Tool | Roles | Purpose |
+|---|---|---|
+| `workflow_status` | any | Role, workspace, canonical Planner/Architect, Builders, credential status |
+| `workflow_issues` | Planner/Architect/Builder/Reviewer | Read-only Linear issue list |
+| `workflow_issue` | any workflow role | One issue + previous/next in team number order |
+| `workflow_issue_create` | Architect | Create a Linear issue |
+| `workflow_issue_update` | Architect | Update title/description/priority/state |
+| `workflow_git_tree` | Architect/Builder/Reviewer/Viewer | Branch/commit tree and checkout facts |
+| `workflow_review_context` | Builder/Reviewer | Issue + Git status + diff for a review round |
+| `workflow_bind_builder` | Architect | Register the issue the next Builder should consume |
+| `workflow_brainstorm` | Planner | Maintain the feature map (nodes, links, status) the side panel renders |
+| `workflow_project` | Architect | List, select, create or unlock the Linear project the workspace plans against |
+
+## Install
+
+Repository: <https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH>
+
+The repository root **is** the bundle directory: `package.json` declares
+`dsh.bundle.patch`, and the Host and Client modules ship as-is (no build step,
+no npm dependencies). It contains no machine-specific paths, credentials or
+session data.
+
+### From DeepSeek Harness (recommended)
+
+1. Open **Plugins → Add plugin**.
+2. Paste the repository URL:
+   `https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH`
+3. Install, restart DeepSeek Harness once (the new Host module generation is
+   loaded at startup), then refresh the page.
+
+The same address works from the tool or CLI side:
+
+```text
+plugin_manager action=install_bundle target=https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH.git
+```
+
+### From a local clone
+
+```powershell
+git clone https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH.git
+plugin_manager action=install_bundle target=<absolute path to the clone>
+```
+
+### Requirements
+
+- DeepSeek Harness `0.2.x` (built and verified against `0.2.2-rc.5`).
+- `git` on PATH for the Architect Git tab; Node built-ins only otherwise.
+- Linear and GitHub credentials are **not** needed to install. Configure them
+  after install from the Architect panel.
+
+### After install
+
+- Restart DeepSeek Harness and refresh the browser page.
+- **Plugins** should list `ai-dev-workflow` and the five
+  `preset-workflow-*` rows as `active`.
+- New sessions offer the Planner / Architect / Builder presets, and the blank
+  session hero shows the workflow pills.
+- Connect Linear in the Architect panel, then pick or create a project. GitHub
+  is resolved automatically from `gh auth token`, `GITHUB_TOKEN`, or the git
+  credential helper.
+
+### Update
+
+Reinstall from the same repository address after new commits land. A replaced
+package needs a new Host JavaScript generation, so restart after reinstalling.
+
+### Verify
+
+```powershell
+# Host API (loopback only)
+Invoke-WebRequest http://127.0.0.1:<port>/workflow/api/health
+
+# Presets are active
+plugin_manager action=list_plugins
+```
+
+The five `preset-workflow-*` rows and the `ai-dev-workflow` row should be
+`active`.
+
+## Known limitations
+
+- Linear and GitHub are polled from the side panel; there are no webhooks.
+- GitHub credentials resolve in this order: saved credential, `GITHUB_TOKEN`,
+  `gh auth token`, git credential helper. The panel shows which source is in
+  use.
+- One Planner/Architect per workspace is enforced by the first binding and the
+  menu/launcher; a manually created second preset session is possible, but the
+  menu keeps pointing at the canonical one.
+- Session titles are still generated from the first user message; the role
+  badge, not the title, is the source of truth.
+- Feature-map positions are deterministic for a given node set; adding or
+  removing nodes re-solves the layout.
+- Planner cannot write Linear by design. If the user changes a requirement,
+  Architect must update the issue before Builder treats the new behavior as
+  complete.

@@ -1,0 +1,3490 @@
+/**
+ * AI Dev Workflow — Web client half.
+ *
+ * Three surfaces:
+ *  - a role badge + switcher in the conversation header (which agent am I in);
+ *  - an issue banner above the composer for Builder sessions;
+ *  - a right-sidebar tab whose body is role-aware: Linear status for Planner,
+ *    Git/GitHub branch tree for Architect, the bound Linear issue and its
+ *    previous/next issues for Builder, review evidence for Reviewer.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-ai-dev-workflow',
+  factory(require) {
+    const React = require('react')
+    const ReactDOM = require('react-dom')
+    const h = React.createElement
+
+    const NS = 'aiDevWorkflow'
+    const PANEL_KIND = 'ai-dev-workflow'
+    const PANEL_ID = '@local/dsh-ai-dev-workflow'
+    const API = '/workflow/api'
+
+    const ROLE_COLOR = {
+      planner: { fg: '#22d3ee', bg: 'rgba(34, 211, 238, 0.13)', border: 'rgba(34, 211, 238, 0.35)' },
+      architect: { fg: '#f59e0b', bg: 'rgba(245, 158, 11, 0.13)', border: 'rgba(245, 158, 11, 0.35)' },
+      builder: { fg: '#34d399', bg: 'rgba(52, 211, 153, 0.13)', border: 'rgba(52, 211, 153, 0.35)' },
+      reviewer: { fg: '#a78bfa', bg: 'rgba(167, 139, 250, 0.15)', border: 'rgba(167, 139, 250, 0.38)' },
+      viewer: { fg: '#94a3b8', bg: 'rgba(148, 163, 184, 0.13)', border: 'rgba(148, 163, 184, 0.35)' },
+    }
+
+    const ROLE_LABEL = {
+      planner: 'Planner',
+      architect: 'Architect',
+      builder: 'Builder',
+      reviewer: 'Reviewer',
+      viewer: 'Repo viewer',
+    }
+
+    const GROUP_ORDER = ['Backlog', 'Todo', 'In Progress', 'Done', 'Canceled']
+    const GROUP_COLOR = {
+      Backlog: '#94a3b8',
+      Todo: '#60a5fa',
+      'In Progress': '#f59e0b',
+      Done: '#34d399',
+      Canceled: '#64748b',
+    }
+
+    const CSS = `
+      .adw-root { color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13, 13px/1.45 var(--dsw-font-family, system-ui)); }
+      .adw-badge { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 9px; border-radius:999px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; font-size:12px; line-height:1; transition: background .12s ease, border-color .12s ease; }
+      .adw-badge:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+      .adw-badge-dot { width:7px; height:7px; border-radius:50%; flex:none; }
+      .adw-badge-code { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color:var(--dsw-alias-label-tertiary); }
+      .adw-menu { position:fixed; z-index:1000; width:330px; max-height:min(520px, calc(100vh - 90px)); overflow:auto; box-sizing:border-box; padding:6px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); box-shadow:0 18px 50px rgba(0,0,0,.28); }
+      .adw-menu-head { display:flex; align-items:center; justify-content:space-between; padding:7px 9px 6px; color:var(--dsw-alias-label-tertiary); font-size:11px; letter-spacing:.02em; text-transform:uppercase; }
+      .adw-menu-section { padding:5px 9px 3px; color:var(--dsw-alias-label-tertiary); font-size:11px; }
+      .adw-menu-row { display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px; border:0; border-radius:8px; background:transparent; color:var(--dsw-alias-label-primary); cursor:pointer; text-align:left; font-size:12.5px; }
+      .adw-menu-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-menu-row[disabled] { opacity:.5; cursor:default; }
+      .adw-menu-row .adw-grow { flex:1; min-width:0; }
+      .adw-menu-row .adw-sub { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:11px; margin-top:2px; }
+      .adw-menu-sep { height:0.5px; margin:5px 9px; background:var(--dsw-alias-border-l1); }
+      .adw-menu-empty { padding:8px 9px 10px; color:var(--dsw-alias-label-tertiary); font-size:12px; }
+      .adw-panel { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); }
+      .adw-panel-head { display:flex; align-items:center; gap:8px; padding:11px 12px; border-bottom:0.5px solid var(--dsw-alias-border-l1); flex:none; }
+      .adw-panel-head .adw-grow { flex:1; min-width:0; }
+      .adw-panel-title { font-size:13px; font-weight:600; }
+      .adw-panel-sub { color:var(--dsw-alias-label-tertiary); font-size:11px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-panel-body { flex:1; min-height:0; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+      .adw-card { border:0.5px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); padding:10px 11px; }
+      .adw-card-title { display:flex; align-items:center; gap:7px; justify-content:space-between; font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary); margin-bottom:8px; }
+      .adw-role-chip { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:999px; border:1px solid; font-size:11px; line-height:1.2; font-weight:600; }
+      .adw-dot { width:7px; height:7px; border-radius:50%; flex:none; }
+      .adw-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:26px; padding:0 9px; border-radius:7px; border:0.5px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; font-size:12px; white-space:nowrap; flex:none; }
+      .adw-btn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+      .adw-btn[disabled] { opacity:.5; cursor:default; }
+      .adw-btn-primary { border-color:transparent; background:var(--dsw-alias-accent-primary, #4f8cff); color:#fff; }
+      .adw-btn-primary:hover { background:var(--dsw-alias-accent-primary, #4f8cff); color:#fff; opacity:.9; }
+      .adw-icon-btn { width:26px; height:26px; padding:0; }
+      .adw-kv { display:flex; align-items:center; gap:6px; flex-wrap:wrap; color:var(--dsw-alias-label-tertiary); font-size:11px; }
+      .adw-kv b { color:var(--dsw-alias-label-secondary); font-weight:600; }
+      .adw-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+      .adw-issue-key { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:11px; letter-spacing:.02em; color:var(--dsw-alias-label-tertiary); background:var(--dsw-alias-fill-l1); border-radius:5px; padding:2px 5px; }
+      .adw-counts { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:6px; }
+      .adw-count { border:0.5px solid var(--dsw-alias-border-l1); border-radius:8px; padding:7px 6px; background:var(--dsw-alias-bg-base); text-align:center; }
+      .adw-count b { display:block; font-size:16px; line-height:1.1; color:var(--dsw-alias-label-primary); }
+      .adw-count span { display:block; font-size:10px; color:var(--dsw-alias-label-tertiary); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+      .adw-issue-list { display:flex; flex-direction:column; gap:1px; }
+      .adw-issue-row { display:flex; align-items:flex-start; gap:8px; padding:6px 4px; border-radius:6px; border:0; background:transparent; text-align:left; color:inherit; cursor:pointer; width:100%; }
+      .adw-issue-row:hover { background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-issue-row .adw-issue-main { flex:1; min-width:0; }
+      .adw-issue-row .adw-issue-title { font-size:12px; line-height:1.35; overflow:hidden; text-overflow:ellipsis; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
+      .adw-issue-row .adw-issue-meta { display:flex; align-items:center; gap:6px; margin-top:2px; color:var(--dsw-alias-label-tertiary); font-size:10.5px; }
+      .adw-state { display:inline-flex; align-items:center; gap:4px; font-size:10.5px; color:var(--dsw-alias-label-tertiary); white-space:nowrap; }
+      .adw-group-head { display:flex; align-items:center; gap:6px; margin:9px 2px 3px; color:var(--dsw-alias-label-tertiary); font-size:10.5px; text-transform:uppercase; letter-spacing:.04em; }
+      .adw-input { width:100%; box-sizing:border-box; height:28px; border:0.5px solid var(--dsw-alias-border-l2); border-radius:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); padding:0 8px; font-size:12px; }
+      .adw-textarea { width:100%; box-sizing:border-box; min-height:64px; border:0.5px solid var(--dsw-alias-border-l2); border-radius:7px; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); padding:6px 8px; font-size:12px; resize:vertical; }
+      .adw-form-row { display:flex; gap:6px; align-items:center; margin-top:7px; }
+      .adw-form-row .adw-input { flex:1 1 auto; width:auto; min-width:0; }
+      .adw-form-row .adw-btn { flex:none; }
+      .adw-hint { color:var(--dsw-alias-label-tertiary); font-size:11px; line-height:1.45; }
+      .adw-error { color:var(--dsw-alias-state-error-primary, #f87171); font-size:11.5px; line-height:1.45; white-space:pre-wrap; }
+      .adw-warn { color:#fbbf24; }
+      .adw-ok { color:#34d399; }
+      .adw-empty { padding:18px 10px; text-align:center; color:var(--dsw-alias-label-tertiary); font-size:12px; line-height:1.55; }
+      .adw-branch { display:flex; align-items:flex-start; gap:7px; padding:5px 4px; border-radius:6px; }
+      .adw-branch:hover { background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-branch .adw-grow { flex:1; min-width:0; }
+      .adw-branch-name { font-size:11.5px; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-branch-sub { color:var(--dsw-alias-label-tertiary); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-graph { margin:0; padding:8px; border-radius:8px; background:var(--dsw-alias-bg-base); border:0.5px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font:10.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; overflow:auto; max-height:340px; }
+      .adw-banner { margin:0 auto 6px; width:100%; max-width:var(--dsh-conversation-max-width, 760px); box-sizing:border-box; display:flex; align-items:stretch; gap:0; border:0.5px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); overflow:hidden; }
+      .adw-banner-accent { width:3px; flex:none; background:#34d399; }
+      .adw-banner-main { flex:1; min-width:0; padding:7px 10px; }
+      .adw-banner-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+      .adw-banner-title { font-size:12.5px; font-weight:600; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-banner-actions { display:flex; align-items:center; gap:5px; padding:6px 8px; flex:none; }
+      .adw-neighbor { display:inline-flex; align-items:center; gap:4px; max-width:130px; height:24px; padding:0 7px; border-radius:6px; border:0.5px solid var(--dsw-alias-border-l1); background:transparent; color:var(--dsw-alias-label-tertiary); font-size:10.5px; cursor:pointer; }
+      .adw-neighbor:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); }
+      .adw-neighbor span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-issue-hero { border:0.5px solid var(--dsw-alias-border-l1); border-left:3px solid #34d399; border-radius:10px; padding:11px 12px; background:var(--dsw-alias-bg-layer-1); }
+      .adw-issue-hero h2 { margin:5px 0 4px; font-size:15px; line-height:1.35; }
+      .adw-issue-desc { margin-top:9px; padding-top:9px; border-top:0.5px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; }
+      .adw-desc-clip { max-height:230px; overflow:hidden; position:relative; }
+      .adw-desc-clip:after { content:""; position:absolute; left:0; right:0; bottom:0; height:42px; background:linear-gradient(transparent, var(--dsw-alias-bg-layer-1)); }
+      .adw-ac { display:flex; align-items:flex-start; gap:7px; padding:3px 0; font-size:12px; line-height:1.45; }
+      .adw-ac-box { width:13px; height:13px; border-radius:4px; border:1px solid var(--dsw-alias-border-l2); margin-top:2px; flex:none; display:flex; align-items:center; justify-content:center; font-size:9px; color:#0b1220; background:var(--dsw-alias-bg-base); }
+      .adw-ac-box.done { background:#34d399; border-color:#34d399; }
+      .adw-neighbors { display:grid; grid-template-columns:1fr 1fr; gap:7px; }
+      .adw-neighbor-card { display:flex; flex-direction:column; gap:3px; padding:7px 8px; border:0.5px solid var(--dsw-alias-border-l1); border-radius:8px; background:var(--dsw-alias-bg-layer-1); cursor:pointer; text-align:left; color:inherit; min-width:0; }
+      .adw-neighbor-card:hover { background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-neighbor-card .adw-issue-title { font-size:11.5px; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-connect { display:flex; flex-direction:column; gap:8px; }
+      .adw-skeleton { height:13px; border-radius:4px; background:var(--dsw-alias-fill-l1); animation:adw-pulse 1.4s ease-in-out infinite; }
+      @keyframes adw-pulse { 0%,100% { opacity:.45 } 50% { opacity:.9 } }
+      .adw-footer { color:var(--dsw-alias-label-quaternary); font-size:10.5px; text-align:center; padding:2px 0 6px; }
+      .adw-hero { display:flex; align-items:center; gap:6px; }
+      .adw-hero-label { color:var(--dsw-alias-label-tertiary); font-size:11px; margin-right:1px; }
+      .adw-hero-pill { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; border-radius:999px; border:1px solid; background:transparent; cursor:pointer; font-size:11px; line-height:1; }
+      .adw-hero-pill:hover { filter:brightness(1.15); }
+      .adw-hero-pill[disabled] { opacity:.5; cursor:default; }
+      .adw-collapse { border:0; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; font-size:11px; padding:2px 0; }
+      .adw-collapse:hover { color:var(--dsw-alias-label-secondary); }
+    `
+
+    /* Shared visual language: segmented control, project cards, graph canvas. */
+    const CSS_EXTRA = `
+      .adw-seg { display:flex; gap:2px; padding:2px; border-radius:9px; border:0.5px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); }
+      .adw-seg-btn { flex:1; display:inline-flex; align-items:center; justify-content:center; gap:5px; height:26px; border:0; border-radius:7px; background:transparent; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:11.5px; cursor:pointer; transition:background .14s ease, color .14s ease; }
+      .adw-seg-btn:hover { color:var(--dsw-alias-label-secondary); background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-seg-btn.active { background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-primary); box-shadow:inset 0 0 0 0.5px var(--dsw-alias-border-l2); }
+      .adw-seg-btn:focus-visible, .adw-icon-btn:focus-visible, .adw-btn:focus-visible { outline:var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color); outline-offset:1px; }
+
+      .adw-chip { display:inline-flex; align-items:center; gap:4px; height:20px; padding:0 7px; border-radius:999px; border:0.5px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-tertiary); font-size:10.5px; }
+      .adw-chip.lock { border-color:var(--dsw-alias-state-warn-primary); color:var(--dsw-alias-state-warn-label, var(--dsw-alias-state-warn-primary)); }
+
+      .adw-project { border:0.5px solid var(--dsw-alias-border-l1); border-radius:12px; background:var(--dsw-alias-bg-layer-1); padding:11px 12px; }
+      .adw-project-head { display:flex; align-items:flex-start; gap:9px; }
+      .adw-project-title { font-size:13px; font-weight:600; line-height:1.35; color:var(--dsw-alias-label-primary); overflow-wrap:anywhere; }
+      .adw-project-sub { color:var(--dsw-alias-label-tertiary); font-size:10.5px; margin-top:1px; }
+      .adw-ring { flex:none; }
+      .adw-ring-text { font-size:10px; font-weight:600; fill:var(--dsw-alias-label-primary); }
+      .adw-kpis { display:grid; grid-template-columns:repeat(5, minmax(0, 1fr)); gap:4px; margin-top:10px; }
+      .adw-kpi { display:flex; flex-direction:column; gap:1px; align-items:center; padding:5px 2px; border-radius:7px; background:var(--dsw-alias-bg-layer-2); }
+      .adw-kpi b { font-size:13px; line-height:1.1; font-weight:600; }
+      .adw-kpi span { font-size:9px; color:var(--dsw-alias-label-quaternary); letter-spacing:.01em; }
+
+      .adw-issues-toggle { display:flex; align-items:center; gap:6px; width:100%; height:28px; padding:0 2px; border:0; background:transparent; color:var(--dsw-alias-label-secondary); font:inherit; font-size:11.5px; cursor:pointer; }
+      .adw-issues-toggle:hover { color:var(--dsw-alias-label-primary); }
+      .adw-issues-toggle svg { transition:transform .14s ease; }
+      .adw-issues-toggle.open svg { transform:rotate(180deg); }
+
+      .adw-search { display:flex; align-items:center; gap:6px; height:28px; padding:0 8px; border-radius:8px; border:0.5px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-tertiary); }
+      .adw-search input { flex:1; min-width:0; border:0; outline:0; background:transparent; color:var(--dsw-alias-label-primary); font:inherit; font-size:11.5px; }
+      .adw-search input::placeholder { color:var(--dsw-alias-label-quaternary); }
+
+      .adw-graph-wrap { position:relative; border:0.5px solid var(--dsw-alias-border-l1); border-radius:12px; background:
+        radial-gradient(circle at 1px 1px, var(--dsw-alias-border-l1) 1px, transparent 0) 0 0/16px 16px,
+        var(--dsw-alias-bg-layer-1); overflow:hidden; }
+      .adw-graph-svg { display:block; width:100%; height:auto; touch-action:none; cursor:grab; }
+      .adw-graph-svg.dragging { cursor:grabbing; }
+      .adw-gedge { fill:none; stroke:var(--dsw-alias-border-l3); stroke-width:1.2; }
+      .adw-gedge.blocks { stroke:var(--dsw-alias-state-warn-primary); stroke-dasharray:4 3; opacity:.75; }
+      .adw-gedge.contradicts { stroke:var(--dsw-alias-state-error-primary); stroke-dasharray:2 3; opacity:.8; }
+      .adw-gnode { cursor:pointer; }
+      .adw-gnode rect { transition:filter .14s ease, opacity .14s ease; }
+      .adw-gnode:hover rect { filter:brightness(1.12); }
+      .adw-gnode text { fill:var(--dsw-alias-label-primary); font-size:10.5px; font-weight:500; pointer-events:none; }
+      .adw-gnode.sel rect { stroke-width:1.6; }
+      .adw-gnode.dim { opacity:.28; }
+      .adw-graph-tools { position:absolute; right:8px; bottom:8px; display:flex; gap:4px; padding:3px; border-radius:9px; background:var(--dsw-alias-bg-layer-2); border:0.5px solid var(--dsw-alias-border-l1); box-shadow:var(--dsw-elevation-panel, none); }
+      .adw-graph-tools button { width:24px; height:24px; display:flex; align-items:center; justify-content:center; border:0; border-radius:6px; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; }
+      .adw-graph-tools button:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
+      .adw-legend { display:flex; flex-wrap:wrap; gap:4px 9px; padding:6px 2px 0; }
+      .adw-legend-item { display:inline-flex; align-items:center; gap:4px; color:var(--dsw-alias-label-quaternary); font-size:9.5px; }
+
+      .adw-tip { position:absolute; z-index:20; max-width:230px; padding:8px 9px; border-radius:9px; border:0.5px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-2); box-shadow:0 12px 28px rgba(0,0,0,.28); pointer-events:none; }
+      .adw-tip-title { font-size:11.5px; font-weight:600; color:var(--dsw-alias-label-primary); line-height:1.35; }
+      .adw-tip-sum { margin-top:3px; font-size:10.5px; line-height:1.45; color:var(--dsw-alias-label-secondary); display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+      .adw-tip-meta { margin-top:5px; display:flex; gap:5px; flex-wrap:wrap; }
+
+      .adw-drawer-backdrop { position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(6,10,18,.42); backdrop-filter:blur(2px); }
+      .adw-drawer { width:min(440px, 100%); max-height:78vh; overflow:auto; border-radius:14px; border:0.5px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); box-shadow:0 24px 70px rgba(0,0,0,.4); padding:14px 15px 12px; }
+      .adw-drawer-head { display:flex; align-items:flex-start; gap:10px; }
+      .adw-drawer-title { font-size:14px; font-weight:600; line-height:1.35; color:var(--dsw-alias-label-primary); }
+      .adw-drawer-body { margin-top:10px; font-size:12px; line-height:1.6; color:var(--dsw-alias-label-secondary); white-space:pre-wrap; overflow-wrap:anywhere; }
+      .adw-drawer-actions { display:flex; gap:6px; margin-top:12px; flex-wrap:wrap; }
+
+      .adw-empty-state { display:flex; flex-direction:column; align-items:center; gap:6px; padding:26px 16px; text-align:center; border:0.5px dashed var(--dsw-alias-border-l2); border-radius:12px; background:var(--dsw-alias-bg-layer-1); }
+      .adw-empty-title { font-size:12.5px; font-weight:600; color:var(--dsw-alias-label-secondary); }
+      .adw-empty-body { font-size:11px; line-height:1.5; color:var(--dsw-alias-label-tertiary); max-width:280px; }
+
+      .adw-auth { border:0.5px solid var(--dsw-alias-border-l1); border-radius:12px; background:var(--dsw-alias-bg-layer-1); padding:11px 12px; display:flex; flex-direction:column; gap:8px; }
+      .adw-auth-head { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:600; color:var(--dsw-alias-label-primary); }
+      .adw-auth-status { margin-left:auto; font-size:10.5px; font-weight:500; }
+      .adw-step { display:flex; gap:7px; font-size:11px; line-height:1.5; color:var(--dsw-alias-label-secondary); }
+      .adw-step-num { flex:none; width:16px; height:16px; margin-top:1px; border-radius:50%; background:var(--dsw-alias-bg-layer-3); color:var(--dsw-alias-label-tertiary); font-size:9.5px; display:flex; align-items:center; justify-content:center; }
+      .adw-code { display:inline-flex; align-items:center; gap:5px; font-family:var(--dsw-font-mono, ui-monospace, monospace); font-size:10.5px; padding:1px 5px; border-radius:5px; background:var(--dsw-alias-markdown-code-block, var(--dsw-alias-bg-layer-3)); color:var(--dsw-alias-label-secondary); }
+      .adw-link { border:0; background:transparent; padding:0; color:var(--dsw-alias-link, var(--dsw-alias-state-business-primary)); font:inherit; font-size:11px; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+
+      .adw-flash { animation:adw-flash 1.5s ease-out; border-radius:10px; }
+      @keyframes adw-flash { 0% { box-shadow:0 0 0 2px rgba(34,211,238,.75); background:rgba(34,211,238,.12); } 100% { box-shadow:0 0 0 2px rgba(34,211,238,0); background:transparent; } }
+      /* Obsidian-like canvas: no grid, no frame, dots with labels. */
+      .adw-graph-wrap { border:0; border-radius:0; background:transparent; overflow:visible; }
+      .adw-graph-svg { cursor:grab; }
+      .adw-graph-svg:active { cursor:grabbing; }
+      .adw-gedge { stroke:var(--dsw-alias-border-l3); stroke-width:.9; opacity:.26; }
+      .adw-gedge.blocks { stroke-dasharray:3 3; opacity:.42; }
+      .adw-gedge.contradicts { stroke-dasharray:2 3; opacity:.5; }
+      .adw-gnode-dot { transform-box:fill-box; transform-origin:center; transition:transform .26s cubic-bezier(.34,1.56,.64,1), opacity .16s ease, filter .16s ease; }
+      .adw-gnode:hover .adw-gnode-dot { opacity:1; filter:brightness(1.2); transform:scale(1.6); }
+      .adw-gnode-label { fill:var(--dsw-alias-label-secondary); font-size:8.4px; opacity:.62; pointer-events:none; }
+      .adw-gnode:hover .adw-gnode-label { fill:var(--dsw-alias-label-primary); opacity:1; }
+      .adw-gnode.dim .adw-gnode-label { opacity:.22; }
+      .adw-gnode.dim .adw-gnode-dot { opacity:.18; }
+      .adw-gnode { outline:none; }
+      .adw-gnode:focus-visible .adw-gnode-dot { filter:brightness(1.4); }
+
+      /* Borderless components: separation comes from background layers. */
+      .adw-card, .adw-project, .adw-auth, .adw-connect { border:0; }
+      .adw-panel-head { border-bottom:0; }
+      .adw-timeline { user-select:none; -webkit-user-select:none; }
+      .adw-issue-hero { border:0; }
+      .adw-banner { border:0; }
+      .adw-seg { border:0; }
+      .adw-seg-btn.active { box-shadow:none; background:var(--dsw-alias-bg-layer-3); }
+      .adw-chip { border:0; }
+      .adw-chip.lock { border:0; background:var(--dsw-alias-state-warn-tertiary); }
+      .adw-search { border:0; }
+      .adw-empty-state { border:0; background:var(--dsw-alias-bg-layer-1); }
+      .adw-drawer { border:0; }
+      .adw-tip { border:0; }
+      .adw-btn { border:0; }
+      .adw-input { border:0; background:var(--dsw-alias-bg-layer-2); }
+      .adw-issue-row:hover, .adw-branch:hover { background:var(--dsw-alias-interactive-bg-hover); }
+
+      .adw-pill { height:22px; padding:0 9px; border:0; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-tertiary); font:inherit; font-size:10.5px; cursor:pointer; }
+      .adw-pill:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); }
+      .adw-pill.active { background:var(--dsw-alias-bg-layer-3); color:var(--dsw-alias-label-primary); }
+
+      .adw-graph-svg, .adw-gnode { user-select:none; -webkit-user-select:none; }
+      .adw-gnode text { pointer-events:auto; user-select:none; -webkit-user-select:none; }
+
+      /* Horizontal turn timeline: one stop per turn, the open stop becomes a
+         large fading circle and its features fan out in a shallow arc. */
+      .adw-timeline { overflow-x:auto; overflow-y:hidden; padding:0; user-select:none; -webkit-user-select:none; scrollbar-width:thin; }
+      .adw-timeline-track { position:relative; height:264px; }
+      .adw-timeline-line { position:absolute; left:0; right:0; height:1px; background:var(--dsw-alias-border-l2); }
+      .adw-tl-stop { position:absolute; left:0; top:0; height:264px; cursor:pointer; outline:none; transition:transform .26s cubic-bezier(.2,.7,.3,1), width .26s cubic-bezier(.2,.7,.3,1); }
+      .adw-tl-dot { position:absolute; left:50%; top:132px; width:11px; height:11px; margin:-5.5px 0 0 -5.5px; border-radius:50%; background:var(--dsw-alias-label-tertiary); transition:transform .26s ease, opacity .26s ease, background .26s ease; }
+      .adw-tl-stop:hover .adw-tl-dot { background:var(--dsw-alias-state-business-primary); }
+      .adw-tl-stop.open .adw-tl-dot { transform:scale(1.7); opacity:.45; background:var(--dsw-alias-label-secondary); }
+      .adw-tl-stop:focus-visible .adw-tl-dot { box-shadow:0 0 0 3px var(--dsw-focus-ring-color, rgba(34,211,238,.4)); }
+      .adw-tl-halo { position:absolute; left:50%; top:132px; width:118px; height:118px; margin:-59px 0 0 -59px; border-radius:50%; background:color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent); opacity:0; transform:scale(.4); transition:opacity .26s ease, transform .26s ease; pointer-events:none; }
+      .adw-tl-stop.open .adw-tl-halo { opacity:1; transform:scale(1); }
+      .adw-tl-label { position:absolute; left:0; right:0; top:152px; text-align:center; color:var(--dsw-alias-label-quaternary); font-size:9.5px; white-space:nowrap; }
+      .adw-tl-stop.open .adw-tl-label { color:var(--dsw-alias-label-secondary); }
+      .adw-tl-feature-slot { position:absolute; transform:translateY(-50%); animation:adw-tl-pop .24s cubic-bezier(.2,.8,.3,1) both; }
+      @keyframes adw-tl-pop { from { opacity:0; transform:translateY(-50%) scale(.35); } to { opacity:1; transform:translateY(-50%) scale(1); } }
+      .adw-tl-feature { display:flex; align-items:center; gap:6px; border:0; background:transparent; padding:2px 4px 2px 0; color:var(--dsw-alias-label-secondary); font:inherit; font-size:10px; text-align:left; cursor:pointer; max-width:116px; }
+      .adw-tl-feature:hover { color:var(--dsw-alias-label-primary); }
+      .adw-tl-feature-dot { width:7px; height:7px; border-radius:50%; flex:none; }
+      .adw-tl-feature-label { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+      /* Commit graph: lane lines, merge curves and colored commit dots. */
+      .adw-gitgraph { display:flex; flex-direction:column; max-height:320px; overflow:auto; padding-top:2px; }
+      .adw-git-row { display:flex; align-items:center; gap:7px; height:34px; flex:none; min-width:0; }
+      .adw-git-row svg { flex:none; }
+      .adw-git-main { min-width:0; flex:1; overflow:hidden; }
+      .adw-git-subject { font-size:11.5px; line-height:1.3; color:var(--dsw-alias-label-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-git-meta { font-size:9.5px; line-height:1.3; color:var(--dsw-alias-label-quaternary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--dsw-font-mono, monospace); }
+
+      .adw-gedge.dim { opacity:.05; }
+      .adw-gedge.lit { opacity:.5; }
+      .adw-gnode-label.hide { opacity:0; }
+
+      /* The relation canvas fills the panel and zooms instead of scrolling. */
+      .adw-planner { display:flex; flex-direction:column; flex:1; min-height:0; }
+      .adw-panel-body:has(.adw-planner-fit) { overflow:hidden; }
+      .adw-planner-graph { flex:1; min-height:200px; display:flex; flex-direction:column; margin-top:10px; }
+      .adw-planner-graph .adw-graph-wrap { flex:1; min-height:0; display:flex; flex-direction:column; }
+      .adw-planner-graph .adw-graph-svg { flex:1; min-height:0; width:100%; height:100%; }
+
+      @media (prefers-reduced-motion: reduce) { .adw-seg-btn, .adw-gnode-dot, .adw-tl-features, .adw-issues-toggle svg { transition:none; } .adw-flash { animation:none; } }
+    `
+
+    /* ---------------------------------------------------------------- */
+    /* API helpers                                                       */
+    /* ---------------------------------------------------------------- */
+
+    async function requestJson(path, options) {
+      const response = await fetch(`${API}${path}`, {
+        cache: 'no-store',
+        ...options,
+        headers: {
+          'content-type': 'application/json',
+          ...(options && options.headers ? options.headers : {}),
+        },
+      })
+      let body = null
+      try {
+        body = await response.json()
+      } catch {
+        body = null
+      }
+      if (!response.ok) {
+        const message = body?.error?.message || body?.message || `HTTP ${response.status}`
+        const error = new Error(message)
+        error.status = response.status
+        throw error
+      }
+      return body
+    }
+
+    function getJson(path) {
+      return requestJson(path, { method: 'GET' })
+    }
+
+    function postJson(path, body) {
+      return requestJson(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
+    }
+
+    function usePolling(path, intervalMs) {
+      const [state, setState] = React.useState({ loading: true, data: null, error: null, updatedAt: 0 })
+      const generation = React.useRef(0)
+      const load = React.useCallback(async () => {
+        const id = ++generation.current
+        try {
+          const data = await getJson(path)
+          if (id !== generation.current) return
+          setState({ loading: false, data, error: null, updatedAt: Date.now() })
+        } catch (error) {
+          if (id !== generation.current) return
+          setState((current) => ({ loading: false, data: current.data, error: error.message, updatedAt: current.updatedAt }))
+        }
+      }, [path])
+      React.useEffect(() => {
+        let alive = true
+        const tick = () => {
+          if (!alive) return
+          void load()
+        }
+        tick()
+        const timer = window.setInterval(tick, intervalMs)
+        const onVisible = () => {
+          if (document.visibilityState === 'visible') tick()
+        }
+        document.addEventListener('visibilitychange', onVisible)
+        return () => {
+          alive = false
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', onVisible)
+        }
+      }, [load, intervalMs])
+      return [state, load]
+    }
+
+    function shortRelative(iso) {
+      if (!iso) return ''
+      const then = new Date(iso).getTime()
+      if (!Number.isFinite(then)) return ''
+      const seconds = Math.max(1, Math.round((Date.now() - then) / 1000))
+      if (seconds < 60) return `${seconds}s`
+      if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+      if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
+      return `${Math.round(seconds / 86400)}d`
+    }
+
+    function openExternal(url) {
+      if (!url) return
+      try {
+        window.open(url, '_blank', 'noopener,noreferrer')
+      } catch {
+        /* ignore */
+      }
+    }
+
+    function extractCriteria(description) {
+      const text = String(description ?? '')
+      const items = []
+      for (const line of text.split(/\r?\n/)) {
+        const checked = /^\s*[-*]\s*\[( |x|X)\]\s+(.+)$/.exec(line)
+        if (checked && checked[2]) {
+          items.push({ done: checked[1].toLowerCase() === 'x', text: checked[2].trim() })
+        }
+      }
+      if (items.length > 0) return items
+      const lines = text.split(/\r?\n/)
+      let collecting = false
+      for (const line of lines) {
+        if (/^\s*#{1,6}\s+/.test(line)) {
+          collecting = /acceptance criteria|验收标准/i.test(line)
+          continue
+        }
+        if (!collecting) continue
+        const bullet = /^\s*(?:[-*]|\d+[.)])\s+(.+)$/.exec(line)
+        if (bullet && bullet[1]) items.push({ done: false, text: bullet[1].trim() })
+        if (items.length > 0 && /^\s*#{1,6}\s+/.test(line)) break
+      }
+      return items
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Icons                                                             */
+    /* ---------------------------------------------------------------- */
+
+    function Svg({ size = 14, viewBox = '0 0 16 16', children, ...rest }) {
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox,
+        fill: 'none',
+        'aria-hidden': true,
+        style: { flex: 'none', display: 'block' },
+        ...rest,
+      }, children)
+    }
+
+    function WorkflowIcon(props) {
+      return h(Svg, { viewBox: '0 0 24 24', ...props },
+        h('path', { d: 'M5 6.5h6M13 6.5h6M5 17.5h6M13 17.5h6M8 9.5v5M16 9.5v5', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round' }),
+        h('circle', { cx: '5', cy: '6.5', r: '2', fill: 'currentColor' }),
+        h('circle', { cx: '19', cy: '6.5', r: '2', fill: 'currentColor' }),
+        h('circle', { cx: '5', cy: '17.5', r: '2', fill: 'currentColor' }),
+        h('circle', { cx: '19', cy: '17.5', r: '2', fill: 'currentColor' }),
+      )
+    }
+
+    function ChevronDown({ size = 10 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M4 6l4 4 4-4', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function Refresh({ size = 13 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('path', { d: 'M13 8a5 5 0 1 1-1.5-3.55', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round' }),
+        h('path', { d: 'M13 2.8v3.4H9.6', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function External({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('path', { d: 'M9 3h4v4M13 3L7 9', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        h('path', { d: 'M12 9.5V13H3V4h3.5', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function ArrowLeft({ size = 11 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M10 3L5 8l5 5', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function ArrowRight({ size = 11 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M6 3l5 5-5 5', stroke: 'currentColor', strokeWidth: '1.6', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function Check({ size = 9 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M3 8.5l3 3 7-7', stroke: 'currentColor', strokeWidth: '2.2', strokeLinecap: 'round', strokeLinejoin: 'round' }))
+    }
+
+    function GitBranch({ size = 13 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('circle', { cx: '4', cy: '3.5', r: '1.6', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('circle', { cx: '4', cy: '12.5', r: '1.6', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('circle', { cx: '12', cy: '5.5', r: '1.6', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('path', { d: 'M4 5.1v5.8M12 7.1c0 2.1-1.8 3.1-4 3.4', stroke: 'currentColor', strokeWidth: '1.3', strokeLinecap: 'round' }),
+      )
+    }
+
+    function LinearMark({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('path', { d: 'M3 8a5 5 0 0 1 5-5', stroke: 'currentColor', strokeWidth: '1.5', strokeLinecap: 'round' }),
+        h('path', { d: 'M3 10.6L5.4 13M3.2 8.2l4.6 4.6M6.2 3.4l6.4 6.4M8.9 3.2l3.9 3.9', stroke: 'currentColor', strokeWidth: '1.3', strokeLinecap: 'round' }),
+      )
+    }
+
+    function Lock({ size = 11 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('rect', { x: '3.4', y: '7', width: '9.2', height: '6.4', rx: '1.6', stroke: 'currentColor', strokeWidth: '1.4' }),
+        h('path', { d: 'M5.6 7V5.4a2.4 2.4 0 0 1 4.8 0V7', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round' }),
+      )
+    }
+
+    function GraphIcon({ size = 13 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('path', { d: 'M4.5 5.5l3.5 2.4M11.5 10.1L8 7.9', stroke: 'currentColor', strokeWidth: '1.2', strokeLinecap: 'round' }),
+        h('circle', { cx: '3.6', cy: '4.6', r: '1.7', stroke: 'currentColor', strokeWidth: '1.2' }),
+        h('circle', { cx: '12.2', cy: '10.9', r: '1.7', stroke: 'currentColor', strokeWidth: '1.2' }),
+        h('circle', { cx: '6.6', cy: '9.4', r: '1.4', stroke: 'currentColor', strokeWidth: '1.2' }),
+      )
+    }
+
+    function Search({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('circle', { cx: '7', cy: '7', r: '3.8', stroke: 'currentColor', strokeWidth: '1.4' }),
+        h('path', { d: 'M10 10l3 3', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round' }),
+      )
+    }
+
+    function Plus({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M8 3.5v9M3.5 8h9', stroke: 'currentColor', strokeWidth: '1.5', strokeLinecap: 'round' }))
+    }
+
+    function Minus({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M3.5 8h9', stroke: 'currentColor', strokeWidth: '1.5', strokeLinecap: 'round' }))
+    }
+
+    function Fit({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('path', { d: 'M6 3H3v3M10 3h3v3M13 10v3h-3M3 10v3h3', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round', strokeLinejoin: 'round' }),
+      )
+    }
+
+    function Close({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' }, h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: '1.5', strokeLinecap: 'round' }))
+    }
+
+    function Locate({ size = 12 }) {
+      return h(Svg, { size, viewBox: '0 0 16 16' },
+        h('circle', { cx: '8', cy: '8', r: '3', stroke: 'currentColor', strokeWidth: '1.3' }),
+        h('path', { d: 'M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2', stroke: 'currentColor', strokeWidth: '1.3', strokeLinecap: 'round' }),
+      )
+    }
+
+    function RoleChip({ role, label, issueId }) {
+      const color = ROLE_COLOR[role] || ROLE_COLOR.viewer
+      return h('span', {
+        className: 'adw-role-chip',
+        style: { color: color.fg, background: color.bg, borderColor: color.border },
+      }, h('span', { className: 'adw-dot', style: { background: color.fg } }), label || ROLE_LABEL[role] || role, issueId ? h('span', { className: 'adw-badge-code', style: { color: color.fg } }, issueId) : null)
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Role badge and switcher                                           */
+    /* ---------------------------------------------------------------- */
+
+    function RoleBadge({ sessionId, t, openPanel, openRole, startBuilder, prepareRole, prepareBuilder }) {
+      const [state, refresh] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId)}`, 30000)
+      const [open, setOpen] = React.useState(false)
+      const [position, setPosition] = React.useState(null)
+      const [busy, setBusy] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
+      const [builderIssues, setBuilderIssues] = React.useState(null)
+      const triggerRef = React.useRef(null)
+      const menuRef = React.useRef(null)
+      const info = state.data
+      const role = info?.role ?? null
+      const issueId = info?.binding?.issueId ?? (info?.roles?.builders ?? []).find((item) => item.sessionId === sessionId)?.issueId ?? null
+
+      React.useEffect(() => {
+        if (!open) return
+        const close = (event) => {
+          if (menuRef.current && menuRef.current.contains(event.target)) return
+          if (triggerRef.current && triggerRef.current.contains(event.target)) return
+          setOpen(false)
+        }
+        const onKey = (event) => {
+          if (event.key === 'Escape') setOpen(false)
+        }
+        document.addEventListener('mousedown', close)
+        document.addEventListener('keydown', onKey)
+        return () => {
+          document.removeEventListener('mousedown', close)
+          document.removeEventListener('keydown', onKey)
+        }
+      }, [open])
+
+      React.useEffect(() => {
+        if (!role) return
+        const key = `adw:auto-open:${sessionId}`
+        try {
+          if (window.localStorage.getItem(key)) return
+          window.localStorage.setItem(key, '1')
+        } catch {
+          return
+        }
+        const timer = window.setTimeout(() => {
+          openPanel()
+        }, 650)
+        return () => window.clearTimeout(timer)
+      }, [role, sessionId, openPanel])
+
+      if (!role) return null
+
+      const color = ROLE_COLOR[role] || ROLE_COLOR.viewer
+      const label = info?.roleLabel || ROLE_LABEL[role] || role
+
+      const toggle = () => {
+        if (!open && triggerRef.current) {
+          const rect = triggerRef.current.getBoundingClientRect()
+          setPosition({ top: rect.bottom + 6, right: Math.max(12, window.innerWidth - rect.right) })
+        }
+        setOpen((value) => !value)
+      }
+
+      const run = async (key, action) => {
+        setBusy(key)
+        setNotice(null)
+        try {
+          await action()
+          setOpen(false)
+          void refresh()
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(null)
+        }
+      }
+
+      const doRole = (target) => run(`role:${target}`, async () => {
+        const prepared = await prepareRole(sessionId, target)
+        if (prepared.sessionId && prepared.sessionId !== sessionId) {
+          if (window.__adwOpenSession) window.__adwOpenSession(prepared.sessionId)
+        } else if (prepared.create) {
+          if (window.__adwStartSession) window.__adwStartSession(target)
+        }
+      })
+
+      const doBuilder = (identifier) => run(`builder:${identifier}`, async () => {
+        const prepared = await prepareBuilder(sessionId, identifier)
+        if (prepared.sessionId && prepared.sessionId !== sessionId) {
+          if (window.__adwOpenSession) window.__adwOpenSession(prepared.sessionId)
+        } else {
+          if (window.__adwStartSession) window.__adwStartSession('builder')
+        }
+      })
+
+      const loadBuilderIssues = async () => {
+        if (builderIssues) return
+        setBusy('issues')
+        setNotice(null)
+        try {
+          const data = await getJson(`/linear/issues?sessionId=${encodeURIComponent(sessionId)}`)
+          setBuilderIssues((data.issues || []).filter((issue) => issue.state?.group !== 'Done' && issue.state?.group !== 'Canceled'))
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(null)
+        }
+      }
+
+      const knownIssueIds = new Set((info?.roles?.builders ?? []).map((item) => item.issueId))
+      const pickerIssues = (builderIssues || []).filter((issue) => !knownIssueIds.has(issue.identifier))
+      const roles = info?.roles ?? { planner: null, architect: null, builders: [] }
+      const workspaceLabel = info?.workspaceName || (info?.workspace ? info.workspace.split(/[\\/]/).filter(Boolean).slice(-1)[0] : '') || 'workspace'
+
+      return h(React.Fragment, null,
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          className: 'adw-badge',
+          style: { borderColor: color.border, background: color.bg, color: color.fg },
+          title: t('badge.title', { role: label }),
+          onClick: toggle,
+        },
+          h('span', { className: 'adw-badge-dot', style: { background: color.fg } }),
+          h('span', null, label),
+          issueId ? h('span', { className: 'adw-badge-code', style: { color: color.fg } }, issueId) : null,
+          h(ChevronDown, { size: 9 }),
+        ),
+        open && position ? ReactDOM.createPortal(
+          h('div', {
+            ref: menuRef,
+            className: 'adw-menu adw-root',
+            style: { top: position.top, right: position.right },
+          },
+            h('div', { className: 'adw-menu-head' },
+              h('span', null, t('menu.title')),
+              h('span', { className: 'adw-mono', style: { textTransform: 'none', letterSpacing: 0 } }, workspaceLabel),
+            ),
+            notice ? h('div', { className: 'adw-menu-empty adw-error' }, notice) : null,
+
+            h('div', { className: 'adw-menu-section' }, t('menu.roles')),
+            h('button', {
+              type: 'button',
+              className: 'adw-menu-row',
+              disabled: busy !== null,
+              onClick: () => doRole('planner'),
+            },
+              h(RoleChip, { role: 'planner', label: 'Planner' }),
+              h('span', { className: 'adw-grow' },
+                h('div', null, roles.planner ? t('menu.openPlanner') : t('menu.startPlanner')),
+                h('div', { className: 'adw-sub' }, roles.planner ? t('menu.onePerWorkspace') : t('menu.productDiscovery')),
+              ),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'adw-menu-row',
+              disabled: busy !== null,
+              onClick: () => doRole('architect'),
+            },
+              h(RoleChip, { role: 'architect', label: 'Architect' }),
+              h('span', { className: 'adw-grow' },
+                h('div', null, roles.architect ? t('menu.openArchitect') : t('menu.startArchitect')),
+                h('div', { className: 'adw-sub' }, roles.architect ? t('menu.onePerWorkspace') : t('menu.linearPlanning')),
+              ),
+            ),
+
+            h('div', { className: 'adw-menu-sep' }),
+            h('div', { className: 'adw-menu-section' }, t('menu.builders')),
+            (roles.builders || []).map((builder) =>
+              h('button', {
+                key: builder.issueId,
+                type: 'button',
+                className: 'adw-menu-row',
+                disabled: busy !== null,
+                onClick: () => {
+                  setOpen(false)
+                  if (builder.sessionId && builder.sessionId !== sessionId && window.__adwOpenSession) window.__adwOpenSession(builder.sessionId)
+                },
+              },
+                h(RoleChip, { role: 'builder', label: 'Builder', issueId: builder.issueId }),
+                h('span', { className: 'adw-grow' }, h('div', null, t('menu.openBuilder', { issue: builder.issueId }))),
+              ),
+            ),
+            h('button', {
+              type: 'button',
+              className: 'adw-menu-row',
+              disabled: busy !== null,
+              onClick: () => {
+                void loadBuilderIssues()
+              },
+            },
+              h('span', { style: { width: 18, textAlign: 'center', color: '#34d399', fontWeight: 700 } }, '+'),
+              h('span', { className: 'adw-grow' }, h('div', null, t('menu.newBuilder')), h('div', { className: 'adw-sub' }, t('menu.newBuilderHint'))),
+            ),
+            builderIssues ? h('div', { style: { padding: '0 6px 6px' } },
+              h('input', {
+                className: 'adw-input',
+                placeholder: t('menu.filterIssues'),
+                onChange: (event) => {
+                  const query = event.target.value.toLowerCase()
+                  const list = document.getElementById('adw-builder-issue-list')
+                  if (list) {
+                    for (const child of list.children) {
+                      const text = child.textContent.toLowerCase()
+                      child.style.display = query === '' || text.includes(query) ? 'flex' : 'none'
+                    }
+                  }
+                },
+              }),
+              h('div', { id: 'adw-builder-issue-list', style: { marginTop: 4 } },
+                pickerIssues.length === 0
+                  ? h('div', { className: 'adw-menu-empty' }, t('menu.noIssues'))
+                  : pickerIssues.slice(0, 30).map((issue) =>
+                    h('button', {
+                      key: issue.identifier,
+                      type: 'button',
+                      className: 'adw-menu-row',
+                      disabled: busy !== null,
+                      onClick: () => doBuilder(issue.identifier),
+                    },
+                      h('span', { className: 'adw-issue-key' }, issue.identifier),
+                      h('span', { className: 'adw-grow' },
+                        h('div', { className: 'adw-sub', style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, issue.title),
+                        h('div', { className: 'adw-sub' }, `${issue.state?.name || ''}${issue.priorityLabel ? ' · ' + issue.priorityLabel : ''}`),
+                      ),
+                    ),
+                  ),
+              ),
+            ) : null,
+
+            h('div', { className: 'adw-menu-sep' }),
+            h('button', {
+              type: 'button',
+              className: 'adw-menu-row',
+              onClick: () => {
+                setOpen(false)
+                openPanel()
+              },
+            },
+              h(WorkflowIcon, { size: 15 }),
+              h('span', { className: 'adw-grow' }, h('div', null, t('menu.openPanel')), h('div', { className: 'adw-sub' }, t('menu.openPanelHint'))),
+            ),
+            h('div', { className: 'adw-menu-sep' }),
+            h('div', { className: 'adw-menu-section', style: { display: 'flex', gap: 12 } },
+              h('span', { className: info?.providers?.linear?.configured ? 'adw-ok' : 'adw-warn' }, `Linear ${info?.providers?.linear?.configured ? '✓' : '—'}`),
+              h('span', { className: info?.providers?.github?.configured ? 'adw-ok' : 'adw-warn' }, `GitHub ${info?.providers?.github?.configured ? '✓' : '—'}`),
+              h('span', { style: { marginLeft: 'auto' } }, info?.updatedAt ? shortRelative(info.updatedAt) : ''),
+            ),
+          ),
+          document.body,
+        ) : null,
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Bind issue button (Builder panel)                                 */
+    /* ---------------------------------------------------------------- */
+
+    function IssuePicker({ issues, onBind, busy, t }) {
+      const [query, setQuery] = React.useState('')
+      const filtered = (issues || []).filter((issue) => {
+        if (!query) return true
+        const haystack = `${issue.identifier} ${issue.title}`.toLowerCase()
+        return haystack.includes(query.toLowerCase())
+      })
+      return h('div', { className: 'adw-card' },
+        h('div', { className: 'adw-card-title' }, t('builder.bindTitle')),
+        h('div', { className: 'adw-hint' }, t('builder.bindHint')),
+        h('input', {
+          className: 'adw-input',
+          style: { marginTop: 8 },
+          placeholder: t('builder.bindSearch'),
+          value: query,
+          onChange: (event) => setQuery(event.target.value),
+        }),
+        h('div', { className: 'adw-issue-list', style: { marginTop: 6 } },
+          filtered.slice(0, 25).map((issue) =>
+            h('div', { key: issue.identifier, className: 'adw-issue-row', style: { cursor: 'default' } },
+              h('span', { className: 'adw-issue-key' }, issue.identifier),
+              h('span', { className: 'adw-issue-main' },
+                h('div', { className: 'adw-issue-title' }, issue.title),
+                h('div', { className: 'adw-issue-meta' }, issue.state?.name || '', issue.priorityLabel ? ` · ${issue.priorityLabel}` : ''),
+              ),
+              h('button', { type: 'button', className: 'adw-btn', disabled: busy, onClick: () => onBind(issue.identifier) }, t('builder.bind')),
+            ),
+          ),
+          filtered.length === 0 ? h('div', { className: 'adw-empty' }, t('builder.noIssues')) : null,
+        ),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Credential card                                                   */
+    /* ---------------------------------------------------------------- */
+
+    function DescriptionBlock({ text }) {
+      const lines = String(text ?? '').split(/\r?\n/)
+      const nodes = []
+      lines.forEach((line, index) => {
+        if (/^\s*[-*]\s*\[[ xX]\]\s+/.test(line)) return
+        const heading = /^\s*(#{1,6})\s+(.+)$/.exec(line)
+        if (heading) {
+          nodes.push(h('div', {
+            key: index,
+            style: { fontWeight: 600, fontSize: 12.5, marginTop: index === 0 ? 0 : 10, marginBottom: 3, color: 'var(--dsw-alias-label-primary)' },
+          }, heading[2]))
+          return
+        }
+        const bullet = /^\s*[-*]\s+(.+)$/.exec(line)
+        if (bullet) {
+          nodes.push(h('div', { key: index, style: { display: 'flex', gap: 6, padding: '1px 0' } },
+            h('span', { style: { color: 'var(--dsw-alias-label-quaternary)' } }, '•'),
+            h('span', null, bullet[1]),
+          ))
+          return
+        }
+        if (!line.trim()) {
+          nodes.push(h('div', { key: index, style: { height: 5 } }))
+          return
+        }
+        nodes.push(h('div', { key: index, style: { padding: '1px 0' } }, line))
+      })
+      return h('div', { className: 'adw-issue-desc', style: { borderTop: 0, paddingTop: 0, marginTop: 0 } }, nodes)
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Hero workflow launcher                                            */
+    /* ---------------------------------------------------------------- */
+
+    function HeroLauncher({ sessionId, t, startRole }) {
+      const [busy, setBusy] = React.useState(null)
+      const roles = ['planner', 'architect', 'builder']
+      const go = async (role) => {
+        setBusy(role)
+        try {
+          await startRole(sessionId, role)
+        } catch {
+          /* The Host refusal is visible in the workflow panel. */
+        } finally {
+          setBusy(null)
+        }
+      }
+      return h('div', { className: 'adw-hero adw-root' },
+        h('span', { className: 'adw-hero-label' }, t('hero.label')),
+        roles.map((role) => {
+          const color = ROLE_COLOR[role]
+          return h('button', {
+            key: role,
+            type: 'button',
+            className: 'adw-hero-pill',
+            disabled: busy !== null,
+            title: t('hero.start', { role: ROLE_LABEL[role] }),
+            style: { color: color.fg, borderColor: color.border, background: color.bg },
+            onClick: () => void go(role),
+          },
+            h('span', { className: 'adw-dot', style: { background: color.fg } }),
+            ROLE_LABEL[role],
+          )
+        }),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Credential card                                                   */
+    /* ---------------------------------------------------------------- */
+
+    function CredentialCard({ provider, status, onSave, onClear, t, hint }) {
+      const [value, setValue] = React.useState('')
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const configured = Boolean(status?.configured)
+      const save = async () => {
+        if (!value.trim()) return
+        setBusy(true)
+        setNotice(null)
+        try {
+          await onSave(provider, value.trim())
+          setValue('')
+          setNotice(t('credentials.saved'))
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      const clear = async () => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          await onClear(provider)
+          setNotice(t('credentials.removed'))
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h('div', { className: 'adw-card adw-connect' },
+        h('div', { className: 'adw-card-title' },
+          h('span', null, provider === 'linear' ? 'Linear' : 'GitHub'),
+          h('span', { className: configured ? 'adw-ok' : 'adw-warn', style: { fontSize: 11, fontWeight: 500 } },
+            configured ? t('credentials.configured', { source: status?.source ?? 'store' }) : t('credentials.missing')),
+        ),
+        hint ? h('div', { className: 'adw-hint' }, hint) : null,
+        h('div', { className: 'adw-form-row' },
+          h('input', {
+            className: 'adw-input',
+            type: 'password',
+            autoComplete: 'off',
+            spellCheck: false,
+            placeholder: provider === 'linear' ? 'lin_api_...' : 'ghp_...',
+            value,
+            onChange: (event) => setValue(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter') void save()
+            },
+          }),
+          h('button', { type: 'button', className: 'adw-btn adw-btn-primary', disabled: busy || !value.trim(), onClick: () => void save() }, t('credentials.save')),
+          configured ? h('button', { type: 'button', className: 'adw-btn', disabled: busy, onClick: () => void clear() }, t('credentials.remove')) : null,
+        ),
+        notice ? h('div', { className: notice.startsWith('Saved') || notice.startsWith('已') ? 'adw-hint adw-ok' : 'adw-error' }, notice) : null,
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Panel body                                                        */
+    /* ---------------------------------------------------------------- */
+
+    function PanelBody({ sessionId, t, saveCredential, clearCredential }) {
+      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 20000)
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const data = state.data
+      const role = data?.role ?? null
+
+      const call = async (action) => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          await action()
+          await reload()
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const saveSettings = (patch) => call(async () => {
+        await postJson('/settings', { sessionId, ...patch })
+      })
+
+      const saveCred = async (provider, token) => {
+        await saveCredential(provider, token)
+        await reload()
+      }
+
+      const clearCred = async (provider) => {
+        await clearCredential(provider)
+        await reload()
+      }
+
+      const bindIssue = (identifier) => call(async () => {
+        await postJson('/builder/bind', { sessionId, issueId: identifier })
+      })
+
+      if (state.loading && !data) {
+        return h('div', { className: 'adw-panel adw-root' },
+          h('div', { className: 'adw-panel-head' }, h('div', { className: 'adw-skeleton', style: { width: 120 } })),
+          h('div', { className: 'adw-panel-body' },
+            h('div', { className: 'adw-skeleton', style: { width: '80%' } }),
+            h('div', { className: 'adw-skeleton', style: { width: '60%' } }),
+            h('div', { className: 'adw-skeleton', style: { width: '70%' } }),
+          ),
+        )
+      }
+
+      if (state.error && !data) {
+        return h('div', { className: 'adw-panel adw-root' },
+          h('div', { className: 'adw-panel-body' },
+            h('div', { className: 'adw-error' }, state.error),
+            h('button', { type: 'button', className: 'adw-btn', onClick: () => void reload() }, t('common.retry')),
+          ),
+        )
+      }
+
+      if (!role) {
+        return h('div', { className: 'adw-panel adw-root' },
+          h('div', { className: 'adw-panel-body' },
+            h('div', { className: 'adw-empty' }, t('panel.noRole')),
+          ),
+        )
+      }
+
+      const roleTitle = role === 'planner'
+        ? t('panel.brainstorm')
+        : role === 'architect'
+          ? t('panel.planning')
+          : role === 'builder'
+            ? t('panel.issue')
+            : role === 'reviewer'
+              ? t('panel.review')
+              : t('panel.title')
+
+      return h('div', { className: 'adw-panel adw-root' },
+        h('div', { className: 'adw-panel-head' },
+          h(RoleChip, { role, label: data.roleLabel, issueId: data.issue?.identifier || data.issueId }),
+          h('div', { className: 'adw-grow' },
+            h('div', { className: 'adw-panel-title' }, roleTitle),
+            h('div', { className: 'adw-panel-sub' }, data.workspaceName || data.workspace || ''),
+          ),
+          h('button', {
+            type: 'button',
+            className: 'adw-btn adw-icon-btn',
+            title: t('common.refresh'),
+            onClick: () => void reload(),
+          }, h(Refresh)),
+        ),
+        h('div', { className: 'adw-panel-body' },
+          notice ? h('div', { className: 'adw-card adw-error' }, notice) : null,
+          role === 'planner' ? h(BrainstormPanel, { sessionId, data, t }) : null,
+          role === 'architect' ? h(ArchitectPanel, { sessionId, data, t, busy, saveSettings, saveCred, clearCred, reload }) : null,
+          role === 'builder' ? h(BuilderPanel, { data, t, busy, bindIssue, saveCred, clearCred, saveSettings, reload }) : null,
+          role === 'reviewer' ? h(ReviewerPanel, { data, t }) : null,
+          role === 'viewer' ? h('div', { className: 'adw-empty' }, t('panel.viewer')) : null,
+          h('div', { className: 'adw-footer' },
+            `${t('common.updated')} ${state.updatedAt ? shortRelative(new Date(state.updatedAt).toISOString()) : '—'}`,
+          ),
+        ),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Shared panel pieces                                               */
+    /* ---------------------------------------------------------------- */
+
+    function Segmented({ value, options, onChange }) {
+      return h('div', { className: 'adw-seg', role: 'tablist' },
+        options.map((option) =>
+          h('button', {
+            key: option.value,
+            type: 'button',
+            role: 'tab',
+            'aria-selected': value === option.value,
+            className: `adw-seg-btn${value === option.value ? ' active' : ''}`,
+            onClick: () => onChange(option.value),
+          }, option.icon ? option.icon() : null, option.label),
+        ),
+      )
+    }
+
+    function EmptyState({ title, body }) {
+      return h('div', { className: 'adw-empty-state' },
+        h('div', { className: 'adw-empty-title' }, title),
+        body ? h('div', { className: 'adw-empty-body' }, body) : null,
+      )
+    }
+
+    function ProgressRing({ value, size = 42 }) {
+      const clamped = Math.max(0, Math.min(100, Math.round(Number(value) || 0)))
+      const radius = (size - 7) / 2
+      const circumference = 2 * Math.PI * radius
+      const dash = (clamped / 100) * circumference
+      return h('svg', { className: 'adw-ring', width: size, height: size, viewBox: `0 0 ${size} ${size}`, 'aria-hidden': true },
+        h('circle', { cx: size / 2, cy: size / 2, r: radius, fill: 'none', stroke: 'var(--dsw-alias-border-l2)', strokeWidth: 3.5 }),
+        h('circle', {
+          cx: size / 2,
+          cy: size / 2,
+          r: radius,
+          fill: 'none',
+          stroke: 'var(--dsw-alias-state-business-primary)',
+          strokeWidth: 3.5,
+          strokeLinecap: 'round',
+          strokeDasharray: `${dash} ${Math.max(0, circumference - dash)}`,
+          transform: `rotate(-90 ${size / 2} ${size / 2})`,
+        }),
+        h('text', { x: '50%', y: '50%', textAnchor: 'middle', dominantBaseline: 'central', className: 'adw-ring-text' }, `${clamped}%`),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Feature map (Planner brainstorm)                                  */
+    /* ---------------------------------------------------------------- */
+
+    const KIND_COLOR = {
+      idea: '#38bdf8',
+      decision: '#34d399',
+      requirement: '#f59e0b',
+      constraint: '#a78bfa',
+      question: '#fbbf24',
+      'out-of-scope': '#94a3b8',
+    }
+    const KIND_ORDER = ['idea', 'requirement', 'decision', 'constraint', 'question', 'out-of-scope']
+    const GRAPH_W = 360
+    const GRAPH_H = 420
+
+    function kindColor(kind) {
+      return KIND_COLOR[kind] || '#94a3b8'
+    }
+
+    function truncateLabel(label, max) {
+      const value = String(label ?? '')
+      return value.length > max ? `${value.slice(0, max - 1)}…` : value
+    }
+
+    function nodeDegree(nodes, edges) {
+      const degree = new Map(nodes.map((node) => [node.id, 0]))
+      for (const edge of edges) {
+        if (degree.has(edge.from)) degree.set(edge.from, degree.get(edge.from) + 1)
+        if (degree.has(edge.to)) degree.set(edge.to, degree.get(edge.to) + 1)
+      }
+      return degree
+    }
+
+    function hashString(value) {
+      let hash = 2166136261
+      const text = String(value ?? '')
+      for (let index = 0; index < text.length; index += 1) {
+        hash ^= text.charCodeAt(index)
+        hash = Math.imul(hash, 16777619)
+      }
+      return Math.abs(hash)
+    }
+
+    /**
+     * Deterministic relation layout: the same nodes always produce the same
+     * picture. Seeds come from a golden-angle spiral, then a fixed number of
+     * spring/repulsion steps plus a hard minimum dot distance keeps points from
+     * stacking, so reopening the panel never reshuffles the map.
+     */
+    function computeRelationLayout(nodes, edges, width, height) {
+      const positions = new Map()
+      if (nodes.length === 0) return positions
+      const cx = width / 2
+      const cy = height / 2
+      const golden = Math.PI * (3 - Math.sqrt(5))
+      const order = [...nodes].sort((a, b) => {
+        const byTurn = (a.turn ?? 0) - (b.turn ?? 0)
+        if (byTurn !== 0) return byTurn
+        const byKind = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)
+        if (byKind !== 0) return byKind
+        return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0
+      })
+      order.forEach((node, index) => {
+        const radius = nodes.length === 1 ? 0 : Math.sqrt((index + 0.6) / nodes.length) * Math.min(width, height) * 0.44
+        const angle = index * golden + ((hashString(node.id) % 100) / 100) * 0.06
+        positions.set(node.id, {
+          x: cx + Math.cos(angle) * radius,
+          y: cy + Math.sin(angle) * radius,
+          vx: 0,
+          vy: 0,
+        })
+      })
+
+      const iterations = 240
+      for (let step = 0; step < iterations; step += 1) {
+        const alpha = 1 - step / iterations
+        for (let i = 0; i < order.length; i += 1) {
+          const a = positions.get(order[i].id)
+          for (let j = i + 1; j < order.length; j += 1) {
+            const b = positions.get(order[j].id)
+            let dx = b.x - a.x
+            let dy = b.y - a.y
+            let d2 = dx * dx + dy * dy
+            if (d2 < 0.01) {
+              dx = 0.4
+              dy = 0.3
+              d2 = 0.25
+            }
+            const d = Math.sqrt(d2)
+            const force = Math.min(5, 950 / d2) * alpha
+            const fx = (dx / d) * force
+            const fy = (dy / d) * force
+            a.vx -= fx
+            a.vy -= fy
+            b.vx += fx
+            b.vy += fy
+          }
+        }
+        for (const edge of edges) {
+          const a = positions.get(edge.from)
+          const b = positions.get(edge.to)
+          if (!a || !b) continue
+          const dx = b.x - a.x
+          const dy = b.y - a.y
+          const d = Math.max(1, Math.hypot(dx, dy))
+          const force = (d - 96) * 0.02 * alpha
+          const fx = (dx / d) * force
+          const fy = (dy / d) * force
+          a.vx += fx
+          a.vy += fy
+          b.vx -= fx
+          b.vy -= fy
+        }
+        for (const node of order) {
+          const point = positions.get(node.id)
+          point.vx += (cx - point.x) * 0.006 * alpha
+          point.vy += (cy - point.y) * 0.006 * alpha
+          point.vx *= 0.8
+          point.vy *= 0.8
+          point.x = Math.max(26, Math.min(width - 26, point.x + point.vx))
+          point.y = Math.max(22, Math.min(height - 22, point.y + point.vy))
+        }
+        const minDistance = 40
+        for (let i = 0; i < order.length; i += 1) {
+          const a = positions.get(order[i].id)
+          for (let j = i + 1; j < order.length; j += 1) {
+            const b = positions.get(order[j].id)
+            const dx = b.x - a.x
+            const dy = b.y - a.y
+            const d = Math.max(0.01, Math.hypot(dx, dy))
+            if (d >= minDistance) continue
+            const push = (minDistance - d) / 2
+            const ux = dx / d
+            const uy = dy / d
+            a.x = Math.max(26, Math.min(width - 26, a.x - ux * push))
+            a.y = Math.max(22, Math.min(height - 22, a.y - uy * push))
+            b.x = Math.max(26, Math.min(width - 26, b.x + ux * push))
+            b.y = Math.max(22, Math.min(height - 22, b.y + uy * push))
+          }
+        }
+      }
+      for (const point of positions.values()) {
+        delete point.vx
+        delete point.vy
+      }
+      return positions
+    }
+
+    /** Pick a free side/offset for every label so text does not pile up. */
+    function computeLabels(nodes, positions, width, height) {
+      const placed = []
+      const info = new Map()
+      const ordered = [...nodes].sort((a, b) => (positions.get(a.id)?.y ?? 0) - (positions.get(b.id)?.y ?? 0))
+      for (const node of ordered) {
+        const point = positions.get(node.id)
+        if (!point) continue
+        const boxWidth = Math.min(96, Math.max(34, String(node.label).length * 5.2))
+        const candidates = [
+          { x: point.x + 12, y: point.y - 6 },
+          { x: point.x + 12, y: point.y - 18 },
+          { x: point.x + 12, y: point.y + 6 },
+          { x: point.x - 12 - boxWidth, y: point.y - 6 },
+          { x: point.x - 12 - boxWidth, y: point.y - 18 },
+          { x: point.x - 12 - boxWidth, y: point.y + 6 },
+        ]
+        let chosen = candidates.find((candidate) => {
+          const box = { x: candidate.x, y: candidate.y, w: boxWidth, h: 11 }
+          if (box.x < 2 || box.x + box.w > width - 2) return false
+          if (box.y < 2 || box.y + box.h > height - 2) return false
+          return !placed.some((other) => box.x < other.x + other.w + 2
+            && box.x + box.w + 2 > other.x
+            && box.y < other.y + other.h + 1
+            && box.y + box.h + 1 > other.y)
+        })
+        if (!chosen) chosen = candidates[0]
+        placed.push({ x: chosen.x, y: chosen.y, w: boxWidth, h: 11 })
+        info.set(node.id, { x: chosen.x, y: chosen.y + 9 })
+      }
+      return info
+    }
+
+    /**
+     * Scroll the conversation so the head of a turn sits near the top of the
+     * chat viewport. Uses the chat's own scroll container when available, an
+     * instant jump (smooth scrolling is reverted by the follow-tail logic) and
+     * two corrections once layout settles. Returns { ok, exact, targetTurn }.
+     */
+    function chatScrollContainer(row) {
+      try {
+        const explicit = row.closest('[data-conversation-scroll]')
+        if (explicit) return explicit
+      } catch {
+        /* fall through to the ancestor walk */
+      }
+      let node = row.parentElement
+      while (node && node !== document.body && node !== document.documentElement) {
+        const style = window.getComputedStyle(node)
+        if (/(auto|scroll)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 4) return node
+        node = node.parentElement
+      }
+      return document.scrollingElement || document.documentElement
+    }
+
+    function alignTurn(row) {
+      try {
+        const container = chatScrollContainer(row)
+        if (!container) return false
+        const containerRect = container.getBoundingClientRect()
+        const rowRect = row.getBoundingClientRect()
+        const target = Math.max(0, container.scrollTop + (rowRect.top - containerRect.top) - 10)
+        if (typeof container.scrollTo === 'function') container.scrollTo({ top: target, behavior: 'instant' })
+        else container.scrollTop = target
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    function scrollConversationToTurn(turn) {
+      try {
+        const rows = [...document.querySelectorAll('[data-chat-turn]')]
+        const items = rows
+          .map((row) => ({ row, value: Number(row.getAttribute('data-chat-turn')) }))
+          .filter((item) => Number.isSafeInteger(item.value))
+        if (items.length === 0) return { ok: false, exact: false, targetTurn: null }
+        const exact = items.find((item) => item.value === turn)
+        const target = exact ?? items.reduce((best, item) => (
+          Math.abs(item.value - turn) < Math.abs(best.value - turn) ? item : best
+        ), items[0])
+        const row = target.row
+        alignTurn(row)
+        window.requestAnimationFrame(() => alignTurn(row))
+        window.setTimeout(() => alignTurn(row), 240)
+        row.classList.add('adw-flash')
+        window.setTimeout(() => row.classList.remove('adw-flash'), 1500)
+        return { ok: true, exact: Boolean(exact), targetTurn: target.value }
+      } catch {
+        return { ok: false, exact: false, targetTurn: null }
+      }
+    }
+
+    function neighborPoint(id, edges, display) {
+      for (const edge of edges) {
+        const other = edge.from === id ? edge.to : edge.to === id ? edge.from : null
+        if (other === null) continue
+        const point = display.get(other)
+        if (point) return point
+      }
+      return null
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Relations: deterministic dot graph                                */
+    /* ---------------------------------------------------------------- */
+
+    function RelationGraph({ nodes, edges, t, onLocate }) {
+      const [selected, setSelected] = React.useState(null)
+      const [hovered, setHovered] = React.useState(null)
+      const [tip, setTip] = React.useState(null)
+      const [animating, setAnimating] = React.useState(false)
+      const [view, setView] = React.useState({ scale: 0.92, x: 0, y: 0 })
+      const wrapRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+      const draggedRef = React.useRef(false)
+      const displayRef = React.useRef(new Map())
+      const rafRef = React.useRef(0)
+      const offsetsRef = React.useRef(new Map())
+      const pointerRef = React.useRef(null)
+      const pointerRafRef = React.useRef(0)
+      const hoverInRef = React.useRef(0)
+      const hoverOutRef = React.useRef(0)
+      const [, setFrame] = React.useState(0)
+
+      const degree = React.useMemo(() => nodeDegree(nodes, edges), [nodes, edges])
+      const nodesKey = nodes.map((node) => node.id).join('|')
+      const edgesKey = edges.map((edge) => `${edge.from}>${edge.to}`).join('|')
+      const target = React.useMemo(
+        () => computeRelationLayout(nodes, edges, GRAPH_W, GRAPH_H),
+        [nodesKey, edgesKey],
+      )
+      const targetRef = React.useRef(target)
+      targetRef.current = target
+
+      React.useEffect(() => {
+        const display = displayRef.current
+        for (const id of [...display.keys()]) if (!target.has(id)) display.delete(id)
+        for (const id of [...offsetsRef.current.keys()]) if (!target.has(id)) offsetsRef.current.delete(id)
+        const from = new Map(display)
+        for (const [id, goal] of target) {
+          if (from.has(id)) continue
+          const anchor = neighborPoint(id, edges, display) ?? goal
+          from.set(id, { x: anchor.x, y: anchor.y })
+        }
+        let step = 0
+        const total = 24
+        setAnimating(true)
+        const animate = () => {
+          step += 1
+          const ratio = Math.min(1, step / total)
+          // easeOutBack: a small overshoot keeps the growth springy.
+          const back = 0.9
+          const inverse = ratio - 1
+          const ease = 1 + (back + 1) * inverse * inverse * inverse + back * inverse * inverse
+          for (const [id, goal] of target) {
+            const start = from.get(id) ?? goal
+            display.set(id, {
+              x: start.x + (goal.x - start.x) * ease,
+              y: start.y + (goal.y - start.y) * ease,
+            })
+          }
+          setFrame((value) => value + 1)
+          if (ratio < 1) rafRef.current = requestAnimationFrame(animate)
+          else {
+            setAnimating(false)
+            for (const [id, goal] of target) display.set(id, { x: goal.x, y: goal.y })
+            setFrame((value) => value + 1)
+          }
+        }
+        cancelAnimationFrame(rafRef.current)
+        rafRef.current = requestAnimationFrame(animate)
+        return () => cancelAnimationFrame(rafRef.current)
+      }, [target])
+
+      const positions = new Map(displayRef.current)
+      const labels = computeLabels(nodes, positions, GRAPH_W, GRAPH_H)
+      const activeId = hovered ?? selected
+
+      const runPointer = () => {
+        if (pointerRafRef.current) return
+        const step = () => {
+          let moving = false
+          for (const [id, goal] of targetRef.current) {
+            const offset = offsetsRef.current.get(id) ?? { x: 0, y: 0 }
+            let tx = 0
+            let ty = 0
+            const pointer = pointerRef.current
+            if (pointer) {
+              const dx = goal.x - pointer.x
+              const dy = goal.y - pointer.y
+              const distance = Math.hypot(dx, dy)
+              if (distance < 72 && distance > 0.01) {
+                const push = ((72 - distance) / 72) * 12
+                tx = (dx / distance) * push
+                ty = (dy / distance) * push
+              }
+            }
+            offset.x += (tx - offset.x) * 0.16
+            offset.y += (ty - offset.y) * 0.16
+            offsetsRef.current.set(id, offset)
+            if (Math.abs(tx - offset.x) > 0.02 || Math.abs(ty - offset.y) > 0.02) moving = true
+          }
+          setFrame((value) => value + 1)
+          pointerRafRef.current = moving ? requestAnimationFrame(step) : 0
+        }
+        pointerRafRef.current = requestAnimationFrame(step)
+      }
+
+      React.useEffect(() => () => {
+        if (pointerRafRef.current) cancelAnimationFrame(pointerRafRef.current)
+        pointerRafRef.current = 0
+        window.clearTimeout(hoverInRef.current)
+        window.clearTimeout(hoverOutRef.current)
+      }, [])
+
+      const offsetOf = (id) => offsetsRef.current.get(id) ?? { x: 0, y: 0 }
+
+      const zoomBy = (factor, originX, originY) => {
+        setView((current) => {
+          const scale = Math.max(0.55, Math.min(2.3, current.scale * factor))
+          const ratio = scale / current.scale
+          return {
+            scale,
+            x: originX - (originX - current.x) * ratio,
+            y: originY - (originY - current.y) * ratio,
+          }
+        })
+      }
+
+      const viewRef = React.useRef(view)
+      viewRef.current = view
+      React.useEffect(() => {
+        const wrap = wrapRef.current
+        if (!wrap) return undefined
+        // The canvas fills the panel, so the wheel zooms instead of scrolling.
+        const onWheel = (event) => {
+          event.preventDefault()
+          const rect = wrap.getBoundingClientRect()
+          const px = ((event.clientX - rect.left) / rect.width) * GRAPH_W
+          const py = ((event.clientY - rect.top) / rect.height) * GRAPH_H
+          const current = viewRef.current
+          const scale = Math.max(0.55, Math.min(2.3, current.scale * (event.deltaY < 0 ? 1.09 : 1 / 1.09)))
+          const ratio = scale / current.scale
+          setView({
+            scale,
+            x: px - (px - current.x) * ratio,
+            y: py - (py - current.y) * ratio,
+          })
+        }
+        wrap.addEventListener('wheel', onWheel, { passive: false })
+        return () => wrap.removeEventListener('wheel', onWheel)
+      }, [nodes.length])
+
+      const onPointerDown = (event) => {
+        if (event.button !== 0) return
+        dragRef.current = { x: event.clientX, y: event.clientY, start: view }
+        draggedRef.current = false
+      }
+
+      const onPointerMove = (event) => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        const drag = dragRef.current
+        if (drag) {
+          const dx = event.clientX - drag.x
+          const dy = event.clientY - drag.y
+          if (!draggedRef.current && Math.hypot(dx, dy) < 4) return
+          draggedRef.current = true
+          setView({
+            scale: drag.start.scale,
+            x: drag.start.x + (dx / rect.width) * GRAPH_W,
+            y: drag.start.y + (dy / rect.height) * GRAPH_H,
+          })
+          return
+        }
+        const px = ((event.clientX - rect.left) / rect.width) * GRAPH_W
+        const py = ((event.clientY - rect.top) / rect.height) * GRAPH_H
+        pointerRef.current = { x: (px - view.x) / view.scale, y: (py - view.y) / view.scale }
+        runPointer()
+      }
+
+      const endDrag = () => {
+        dragRef.current = null
+      }
+
+      const locate = (node) => {
+        setSelected(node.id)
+        if (node.turn === null || node.turn === undefined) return
+        const result = scrollConversationToTurn(node.turn)
+        onLocate(result, node.turn)
+      }
+
+      const hoverNode = (node, event) => {
+        const wrap = wrapRef.current
+        if (!wrap) return
+        window.clearTimeout(hoverOutRef.current)
+        if (hovered === node.id) return
+        const rect = wrap.getBoundingClientRect()
+        const x = Math.max(8, Math.min(rect.width - 200, event.clientX - rect.left + 12))
+        const y = Math.max(6, event.clientY - rect.top - 12)
+        window.clearTimeout(hoverInRef.current)
+        // A short dwell debounces label-crossing so the highlight cannot flicker
+        // between adjacent nodes while the pointer travels over their text.
+        hoverInRef.current = window.setTimeout(() => {
+          setHovered(node.id)
+          setTip({ node, x, y })
+        }, 70)
+      }
+
+      const leaveNode = () => {
+        window.clearTimeout(hoverInRef.current)
+        window.clearTimeout(hoverOutRef.current)
+        hoverOutRef.current = window.setTimeout(() => {
+          setHovered(null)
+          setTip(null)
+        }, 150)
+      }
+
+      return h('div', { className: 'adw-graph-wrap', ref: wrapRef },
+        h('svg', {
+          className: 'adw-graph-svg',
+          viewBox: `0 0 ${GRAPH_W} ${GRAPH_H}`,
+          onPointerDown,
+          onPointerMove,
+          onPointerUp: endDrag,
+          onPointerLeave: () => {
+            endDrag()
+            pointerRef.current = null
+            runPointer()
+            window.clearTimeout(hoverInRef.current)
+            window.clearTimeout(hoverOutRef.current)
+            setHovered(null)
+            setTip(null)
+          },
+          role: 'img',
+          'aria-label': t('brainstorm.canvasLabel'),
+        },
+          h('g', { transform: `translate(${view.x} ${view.y}) scale(${view.scale})` },
+            edges.map((edge) => {
+              const from = positions.get(edge.from)
+              const to = positions.get(edge.to)
+              if (!from || !to) return null
+              const fromOffset = offsetOf(edge.from)
+              const toOffset = offsetOf(edge.to)
+              const dim = activeId !== null && edge.from !== activeId && edge.to !== activeId
+              return h('line', {
+                key: `${edge.from}-${edge.to}-${edge.kind}`,
+                className: `adw-gedge ${edge.kind}${dim ? ' dim' : ''}${activeId !== null && !dim ? ' lit' : ''}`,
+                x1: from.x + fromOffset.x,
+                y1: from.y + fromOffset.y,
+                x2: to.x + toOffset.x,
+                y2: to.y + toOffset.y,
+              })
+            }),
+            nodes.map((node) => {
+              const position = positions.get(node.id)
+              if (!position) return null
+              const offset = offsetOf(node.id)
+              const links = degree.get(node.id) ?? 0
+              const radius = 3.4 + Math.min(5.2, links * 0.85)
+              const label = labels.get(node.id) ?? { x: position.x + 12, y: position.y + 3 }
+              const isSelected = selected === node.id
+              const dimmed = activeId !== null && activeId !== node.id
+              return h('g', {
+                key: node.id,
+                className: `adw-gnode${isSelected ? ' sel' : ''}${dimmed ? ' dim' : ''}`,
+                transform: `translate(${position.x + offset.x} ${position.y + offset.y})`,
+                tabIndex: 0,
+                role: 'button',
+                'aria-label': node.label,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  if (draggedRef.current) {
+                    draggedRef.current = false
+                    return
+                  }
+                  locate(node)
+                },
+                onDoubleClick: (event) => {
+                  event.stopPropagation()
+                  locate(node)
+                },
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    locate(node)
+                  }
+                },
+                onMouseEnter: (event) => hoverNode(node, event),
+                onMouseLeave: leaveNode,
+              },
+                h('circle', { className: 'adw-gnode-hit', r: radius + 10, fill: 'transparent' }),
+                isSelected ? h('circle', {
+                  r: radius + 4.5,
+                  fill: 'none',
+                  stroke: kindColor(node.kind),
+                  strokeWidth: 1,
+                  opacity: 0.45,
+                }) : null,
+                h('circle', {
+                  className: 'adw-gnode-dot',
+                  r: radius,
+                  fill: kindColor(node.kind),
+                  opacity: node.status === 'parked' || node.status === 'rejected' ? 0.45 : 0.95,
+                }),
+                h('text', {
+                  className: `adw-gnode-label${animating ? ' hide' : ''}`,
+                  x: label.x - position.x,
+                  y: label.y - position.y,
+                }, truncateLabel(node.label, 18)),
+              )
+            }),
+          ),
+        ),
+        h('div', { className: 'adw-graph-tools' },
+          h('button', { type: 'button', title: t('brainstorm.zoomIn'), onClick: () => zoomBy(1.15, GRAPH_W / 2, GRAPH_H / 2) }, h(Plus, { size: 12 })),
+          h('button', { type: 'button', title: t('brainstorm.zoomOut'), onClick: () => zoomBy(1 / 1.15, GRAPH_W / 2, GRAPH_H / 2) }, h(Minus, { size: 12 })),
+          h('button', { type: 'button', title: t('brainstorm.fit'), onClick: () => setView({ scale: 0.92, x: 0, y: 0 }) }, h(Fit, { size: 12 })),
+        ),
+        tip ? h('div', { className: 'adw-tip', style: { left: tip.x, top: tip.y } },
+          h('div', { className: 'adw-tip-title' }, tip.node.label),
+          tip.node.summary ? h('div', { className: 'adw-tip-sum' }, tip.node.summary) : null,
+          h('div', { className: 'adw-tip-meta' },
+            h('span', { className: 'adw-chip', style: { color: kindColor(tip.node.kind) } }, t(`brainstorm.kind.${tip.node.kind}`)),
+            h('span', { className: 'adw-chip' }, t(`brainstorm.status.${tip.node.status}`)),
+            tip.node.turn !== null && tip.node.turn !== undefined ? h('span', { className: 'adw-chip' }, t('brainstorm.turn', { turn: tip.node.turn })) : null,
+          ),
+          h('div', { className: 'adw-hint', style: { marginTop: 4 } }, t('brainstorm.clickHint')),
+        ) : null,
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Timeline: horizontal track, one large circle for the open turn    */
+    /* ---------------------------------------------------------------- */
+
+    const TL_STOP = 96
+    const TL_ACTIVE = 320
+    const TL_LINE_Y = 132
+
+    /**
+     * Fan features out vertically: an odd count puts the extra one above the
+     * line, and the horizontal offset follows a shallow arc so labels stay
+     * readable instead of tracing the halo circle.
+     */
+    function timelineFeatureLayout(features) {
+      const aboveCount = Math.ceil(features.length / 2)
+      const belowCount = features.length - aboveCount
+      const rows = Math.max(aboveCount, belowCount, 1)
+      const stepY = features.length > 5 ? 20 : 24
+      const maxY = 30 + (rows - 1) * stepY
+      return features.map((feature, index) => {
+        const above = index < aboveCount
+        const row = above ? index : index - aboveCount
+        const y = (above ? -1 : 1) * (30 + row * stepY)
+        const arc = 12 * (1 - Math.pow(Math.abs(y) / Math.max(maxY, 1), 2))
+        return { feature, x: 36 + arc, y, index, above }
+      })
+    }
+
+    function TimelineView({ nodes, t, onLocate }) {
+      const [openTurn, setOpenTurn] = React.useState(null)
+      const scrollRef = React.useRef(null)
+      const turns = React.useMemo(
+        () => [...new Set(nodes.map((node) => node.turn ?? 0))].sort((a, b) => a - b),
+        [nodes],
+      )
+      const byTurn = React.useMemo(() => {
+        const map = new Map()
+        for (const node of nodes) {
+          const turn = node.turn ?? 0
+          if (!map.has(turn)) map.set(turn, [])
+          map.get(turn).push(node)
+        }
+        for (const list of map.values()) list.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind))
+        return map
+      }, [nodes])
+
+      const activeIndex = turns.indexOf(openTurn)
+      const growth = TL_ACTIVE - TL_STOP
+      const positions = turns.map((turn, index) => {
+        const base = index * TL_STOP
+        if (activeIndex < 0) return { x: base, width: TL_STOP }
+        if (index < activeIndex) return { x: base - growth / 2, width: TL_STOP }
+        if (index > activeIndex) return { x: base + growth / 2, width: TL_STOP }
+        return { x: base - growth / 2, width: TL_ACTIVE }
+      })
+      const totalWidth = turns.length * TL_STOP + (activeIndex >= 0 ? growth : 0) + 24
+
+      React.useEffect(() => {
+        if (openTurn === null) return
+        const container = scrollRef.current
+        const index = turns.indexOf(openTurn)
+        if (!container || index < 0) return
+        const center = positions[index].x + TL_ACTIVE / 2
+        container.scrollTo({ left: Math.max(0, center - container.clientWidth / 2), behavior: 'smooth' })
+      }, [openTurn])
+
+      if (nodes.length === 0) return null
+
+      const locate = (turn) => {
+        const result = scrollConversationToTurn(turn)
+        onLocate(result, turn)
+      }
+
+      return h('div', { className: 'adw-timeline', ref: scrollRef },
+        h('div', { className: 'adw-timeline-track', style: { width: totalWidth } },
+          h('div', { className: 'adw-timeline-line', style: { top: TL_LINE_Y } }),
+          turns.map((turn, index) => {
+            const features = byTurn.get(turn) ?? []
+            const active = openTurn === turn
+            const layout = active ? timelineFeatureLayout(features) : []
+            return h('div', {
+              key: turn,
+              className: `adw-tl-stop${active ? ' open' : ''}`,
+              style: { transform: `translateX(${positions[index].x + 12}px)`, width: positions[index].width },
+              onMouseEnter: () => setOpenTurn(turn),
+              onMouseLeave: () => setOpenTurn((current) => (current === turn ? null : current)),
+              onClick: () => setOpenTurn(turn),
+              onDoubleClick: () => locate(turn),
+              onKeyDown: (event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  locate(turn)
+                }
+              },
+              role: 'button',
+              tabIndex: 0,
+              'aria-label': t('brainstorm.turn', { turn }),
+            },
+              active ? h('span', { className: 'adw-tl-halo' }) : null,
+              h('span', { className: 'adw-tl-dot' }),
+              h('span', { className: 'adw-tl-label' }, t('brainstorm.turnShort', { turn })),
+              active
+                ? layout.map((item) =>
+                  h('div', {
+                    key: item.feature.id,
+                    className: 'adw-tl-feature-slot',
+                    style: {
+                      left: TL_ACTIVE / 2 + item.x,
+                      top: TL_LINE_Y + item.y,
+                      animationDelay: `${item.index * 22}ms`,
+                    },
+                  },
+                    h('button', {
+                      type: 'button',
+                      className: 'adw-tl-feature',
+                      title: item.feature.summary || item.feature.label,
+                      onClick: (event) => {
+                        event.stopPropagation()
+                        locate(turn)
+                      },
+                      onDoubleClick: (event) => {
+                        event.stopPropagation()
+                        locate(turn)
+                      },
+                    },
+                      h('span', { className: 'adw-tl-feature-dot', style: { background: kindColor(item.feature.kind) } }),
+                      h('span', { className: 'adw-tl-feature-label' }, truncateLabel(item.feature.label, 15)),
+                    ),
+                  ),
+                )
+                : null,
+            )
+          }),
+        ),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Planner panel                                                     */
+    /* ---------------------------------------------------------------- */
+
+    function BrainstormPanel({ sessionId, data, t }) {
+      const initial = data?.brainstorm ?? { nodes: [], edges: [], revision: 0, updatedAt: 0 }
+      const [map, setMap] = React.useState(initial)
+      const [mode, setMode] = React.useState('relations')
+      const [filter, setFilter] = React.useState('all')
+      const [query, setQuery] = React.useState('')
+      const [notice, setNotice] = React.useState(null)
+
+      const nodes = map.nodes ?? []
+      const edges = map.edges ?? []
+
+      React.useEffect(() => {
+        let alive = true
+        const load = async () => {
+          try {
+            const next = await getJson(`/brainstorm?sessionId=${encodeURIComponent(sessionId)}`)
+            if (!alive) return
+            setMap((current) => ((next.revision ?? 0) > (current.revision ?? 0) ? next : current))
+          } catch (error) {
+            if (!alive) return
+            setNotice(error.message)
+          }
+        }
+        void load()
+        const timer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') void load()
+        }, 4000)
+        return () => {
+          alive = false
+          window.clearInterval(timer)
+        }
+      }, [sessionId])
+
+      React.useEffect(() => {
+        if (!data?.brainstorm) return
+        setMap((current) => ((data.brainstorm.revision ?? 0) > (current.revision ?? 0) ? data.brainstorm : current))
+      }, [data?.brainstorm?.revision])
+
+      const visibleNodes = React.useMemo(() => {
+        const needle = query.trim().toLowerCase()
+        return nodes.filter((node) => {
+          if (filter === 'decided' && node.status !== 'decided') return false
+          if (filter === 'open' && node.status !== 'open') return false
+          if (filter === 'question' && node.kind !== 'question') return false
+          if (!needle) return true
+          return `${node.label} ${node.summary} ${(node.tags || []).join(' ')}`.toLowerCase().includes(needle)
+        })
+      }, [nodes, filter, query])
+
+      const visibleIds = React.useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodes])
+      const visibleEdges = React.useMemo(
+        () => edges.filter((edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to)),
+        [edges, visibleIds],
+      )
+
+      const lastTurn = nodes.reduce((max, node) => Math.max(max, node.turn ?? 0), 0)
+
+      const onLocate = (result, turn) => {
+        if (!result.ok) setNotice(t('brainstorm.noAnchor', { turn }))
+        else if (!result.exact && result.targetTurn !== null) {
+          setNotice(t('brainstorm.nearTurn', { wanted: turn, turn: result.targetTurn }))
+        } else setNotice(null)
+      }
+
+      return h('div', { className: `adw-planner${mode === 'relations' ? ' adw-planner-fit' : ''}` },
+        h(Segmented, {
+          value: mode,
+          options: [
+            { value: 'relations', label: t('brainstorm.relate'), icon: () => h(GraphIcon, { size: 12 }) },
+            { value: 'timeline', label: t('brainstorm.timeline'), icon: () => h(WorkflowIcon, { size: 12 }) },
+          ],
+          onChange: setMode,
+        }),
+        h('div', { className: 'adw-search', style: { marginTop: 8 } },
+          h(Search),
+          h('input', {
+            placeholder: t('brainstorm.search'),
+            value: query,
+            onChange: (event) => setQuery(event.target.value),
+            'aria-label': t('brainstorm.search'),
+          }),
+        ),
+        h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 7 } },
+          [
+            { value: 'all', label: t('brainstorm.filterAll') },
+            { value: 'open', label: t('brainstorm.filterOpen') },
+            { value: 'decided', label: t('brainstorm.filterDecided') },
+            { value: 'question', label: t('brainstorm.filterQuestion') },
+          ].map((option) =>
+            h('button', {
+              key: option.value,
+              type: 'button',
+              className: `adw-pill${filter === option.value ? ' active' : ''}`,
+              onClick: () => setFilter(option.value),
+            }, option.label),
+          ),
+        ),
+        notice ? h('div', { className: 'adw-hint', style: { marginTop: 8 } }, notice) : null,
+        nodes.length === 0
+          ? h('div', { style: { marginTop: 10 } }, h(EmptyState, { title: t('brainstorm.emptyTitle'), body: t('brainstorm.emptyBody') }))
+          : mode === 'relations'
+            ? h('div', { className: 'adw-planner-graph' }, h(RelationGraph, { nodes: visibleNodes, edges: visibleEdges, t, onLocate }))
+            : h('div', { style: { marginTop: 10 } }, h(TimelineView, { nodes: visibleNodes, edges: visibleEdges, t, onLocate })),
+        nodes.length > 0 ? h('div', { className: 'adw-legend' },
+          KIND_ORDER.map((kind) =>
+            h('span', { key: kind, className: 'adw-legend-item' },
+              h('span', { className: 'adw-dot', style: { background: kindColor(kind) } }),
+              t(`brainstorm.kind.${kind}`),
+            ),
+          ),
+        ) : null,
+        nodes.length > 0 ? h('div', { className: 'adw-hint', style: { marginTop: 4 } },
+          `${t('brainstorm.updated', { when: shortRelative(new Date(map.updatedAt || Date.now()).toISOString()) })} · ${t('brainstorm.turnCount', { turn: lastTurn })}`,
+        ) : null,
+      )
+    }
+
+    function ArchitectPanel({ sessionId, data, t, busy, saveSettings, saveCred, clearCred, reload }) {
+      const [tab, setTab] = React.useState('linear')
+      const [issuesOpen, setIssuesOpen] = React.useState(false)
+      const linear = data.linear || { configured: false }
+      const git = data.git || { isRepo: false }
+      return h(React.Fragment, null,
+        h(Segmented, {
+          value: tab,
+          options: [
+            { value: 'linear', label: t('architect.tabLinear'), icon: () => h(LinearMark, { size: 12 }) },
+            { value: 'git', label: t('architect.tabGit'), icon: () => h(GitBranch, { size: 12 }) },
+          ],
+          onChange: setTab,
+        }),
+        h('div', { style: { height: 10 } }),
+        tab === 'linear'
+          ? h(ArchitectLinear, {
+            sessionId,
+            linear,
+            data,
+            t,
+            busy,
+            saveSettings,
+            saveCred,
+            clearCred,
+            reload,
+            issuesOpen,
+            setIssuesOpen,
+          })
+          : h(React.Fragment, null,
+            h(ArchitectGit, { git, t, sessionId, reload }),
+            h('div', { style: { height: 10 } }),
+            h(GitHubSection, { github: data.github, data, t, saveCred, clearCred, reload }),
+          ),
+      )
+    }
+
+    function ArchitectLinear({ sessionId, linear, data, t, busy, saveSettings, saveCred, clearCred, reload, issuesOpen, setIssuesOpen }) {
+      const [error, setError] = React.useState(null)
+      const [creating, setCreating] = React.useState(false)
+      const [switching, setSwitching] = React.useState(false)
+
+      const run = async (action) => {
+        setError(null)
+        try {
+          await action()
+          await reload()
+          return true
+        } catch (caught) {
+          setError(caught.message)
+          return false
+        }
+      }
+
+      const accountLabel = linear.account?.name || linear.account?.email || null
+
+      if (!linear.configured) {
+        return h(React.Fragment, null,
+          h('div', { className: 'adw-auth' },
+            h('div', { className: 'adw-auth-head' }, h(LinearMark, { size: 13 }), 'Linear'),
+            h('div', { className: 'adw-hint' }, t('linear.connectHint')),
+            h('div', { className: 'adw-step' },
+              h('span', { className: 'adw-step-num' }, '1'),
+              h('span', null, t('linear.step1')),
+            ),
+            h('div', { className: 'adw-step' },
+              h('span', { className: 'adw-step-num' }, '2'),
+              h('span', null, t('linear.step2')),
+            ),
+            h('div', { className: 'adw-form-row' },
+              h('button', { type: 'button', className: 'adw-btn', onClick: () => openExternal('https://linear.app/settings/api') }, t('linear.openSettings'), h(External, { size: 10 })),
+            ),
+          ),
+          h(CredentialCard, {
+            provider: 'linear',
+            status: data.providers?.linear,
+            onSave: saveCred,
+            onClear: clearCred,
+            t,
+            hint: t('linear.keyHint'),
+          }),
+        )
+      }
+
+      if (linear.needsTeam || !linear.teamKey) {
+        return h(React.Fragment, null,
+          error ? h('div', { className: 'adw-card adw-error' }, error) : null,
+          h('div', { className: 'adw-card' },
+            h('div', { className: 'adw-card-title' },
+              t('linear.chooseTeam'),
+              accountLabel ? h('span', { className: 'adw-hint' }, accountLabel) : null,
+            ),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              (linear.teams || []).map((team) =>
+                h('button', {
+                  key: team.id,
+                  type: 'button',
+                  className: 'adw-btn',
+                  disabled: busy,
+                  onClick: () => void run(() => postJson('/settings', { sessionId, linearTeamKey: team.key })),
+                }, `${team.key} · ${team.name}`),
+              ),
+            ),
+            h('div', { className: 'adw-hint', style: { marginTop: 7 } }, t('linear.chooseTeamHint')),
+          ),
+        )
+      }
+
+      const project = linear.project
+      const projects = linear.projects || []
+
+      const createForm = h(ProjectCreateForm, {
+        t,
+        busy,
+        onCancel: () => setCreating(false),
+        onSubmit: (name, description) => void run(async () => {
+          await postJson('/linear/project/create', { sessionId, name, description })
+          setCreating(false)
+          setSwitching(false)
+        }),
+      })
+
+      if (!project) {
+        return h(React.Fragment, null,
+          error ? h('div', { className: 'adw-card adw-error' }, error) : null,
+          h('div', { className: 'adw-card-title', style: { marginBottom: 6 } },
+            t('linear.project'),
+            h('span', { className: 'adw-hint' }, [linear.teamKey, accountLabel].filter(Boolean).join(' · ')),
+          ),
+          creating
+            ? createForm
+            : h(ProjectPicker, {
+              projects,
+              t,
+              busy,
+              onSelect: (projectId) => void run(() => postJson('/linear/project', { sessionId, projectId })),
+              onCreate: () => setCreating(true),
+            }),
+        )
+      }
+
+      return h(React.Fragment, null,
+        error ? h('div', { className: 'adw-card adw-error' }, error) : null,
+        h(ProjectCard, { project, locked: Boolean(linear.projectLocked), t }),
+        h('button', {
+          type: 'button',
+          className: `adw-issues-toggle${issuesOpen ? ' open' : ''}`,
+          onClick: () => setIssuesOpen(!issuesOpen),
+          'aria-expanded': Boolean(issuesOpen),
+        },
+          h(ChevronDown, { size: 11 }),
+          `${t('linear.issues')} (${project.total ?? 0})`,
+        ),
+        issuesOpen
+          ? h('div', { className: 'adw-issue-list' },
+            (project.issues || []).length === 0
+              ? h('div', { className: 'adw-empty' }, t('linear.noIssues'))
+              : (project.issues || []).map((issue) =>
+                h('button', {
+                  key: issue.identifier,
+                  type: 'button',
+                  className: 'adw-issue-row',
+                  onClick: () => openExternal(issue.url),
+                  title: issue.title,
+                },
+                  h('span', { className: 'adw-dot', style: { background: issue.state?.color || GROUP_COLOR[issue.state?.group] || '#94a3b8', marginTop: 5 } }),
+                  h('span', { className: 'adw-issue-main' },
+                    h('div', { className: 'adw-issue-title' }, issue.title),
+                    h('div', { className: 'adw-issue-meta' },
+                      h('span', { className: 'adw-mono' }, issue.identifier),
+                      h('span', null, issue.state?.name || ''),
+                      issue.assignee ? h('span', null, `· ${issue.assignee}`) : null,
+                    ),
+                  ),
+                ),
+              ),
+          )
+          : null,
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
+          project.url
+            ? h('button', { type: 'button', className: 'adw-btn', onClick: () => openExternal(project.url) }, t('linear.open'), h(External, { size: 10 }))
+            : null,
+          linear.projectLocked
+            ? h('button', {
+              type: 'button',
+              className: 'adw-btn',
+              disabled: busy,
+              onClick: () => void run(() => postJson('/linear/project', { sessionId, unlock: true })),
+            }, t('linear.unlock'))
+            : h('button', { type: 'button', className: 'adw-btn', onClick: () => setSwitching((value) => !value) }, t('linear.changeProject')),
+        ),
+        linear.projectLocked
+          ? h('div', { className: 'adw-hint' }, t('linear.lockedHint'))
+          : null,
+        switching && !linear.projectLocked
+          ? h(React.Fragment, null,
+            creating
+              ? createForm
+              : h(ProjectPicker, {
+                projects,
+                t,
+                busy,
+                onSelect: (projectId) => void run(async () => {
+                  await postJson('/linear/project', { sessionId, projectId })
+                  setSwitching(false)
+                }),
+                onCreate: () => setCreating(true),
+              }),
+          )
+          : null,
+      )
+    }
+
+    function ProjectCard({ project, locked, t }) {
+      const counts = project.counts || {}
+      const teamKeys = (project.teams || []).map((team) => team.key).filter(Boolean).join(' · ')
+      return h('div', { className: 'adw-project' },
+        h('div', { className: 'adw-project-head' },
+          h('div', { className: 'adw-grow', style: { minWidth: 0 } },
+            h('div', { className: 'adw-project-title' }, project.name),
+            h('div', { className: 'adw-project-sub' },
+              [teamKeys || t('linear.noTeam'), project.targetDate || null].filter(Boolean).join(' · '),
+            ),
+            locked
+              ? h('div', { className: 'adw-chip lock', style: { marginTop: 6 } }, h(Lock, { size: 10 }), t('linear.locked'))
+              : h('div', { className: 'adw-chip', style: { marginTop: 6 } }, t('linear.unlocked')),
+          ),
+          h(ProgressRing, { value: project.progress ?? 0 }),
+        ),
+        h('div', { className: 'adw-kpis' },
+          GROUP_ORDER.map((group) =>
+            h('div', { key: group, className: 'adw-kpi' },
+              h('b', { style: { color: GROUP_COLOR[group] } }, counts[group] ?? 0),
+              h('span', null, group),
+            ),
+          ),
+        ),
+      )
+    }
+
+    function ProjectPicker({ projects, t, busy, onSelect, onCreate }) {
+      const [query, setQuery] = React.useState('')
+      const needle = query.trim().toLowerCase()
+      const filtered = (projects || []).filter((project) => !needle || project.name.toLowerCase().includes(needle))
+      return h('div', { className: 'adw-card' },
+        h('div', { className: 'adw-search' },
+          h(Search),
+          h('input', {
+            placeholder: t('linear.searchProjects'),
+            value: query,
+            onChange: (event) => setQuery(event.target.value),
+            'aria-label': t('linear.searchProjects'),
+          }),
+        ),
+        h('div', { className: 'adw-issue-list', style: { marginTop: 6 } },
+          filtered.length === 0
+            ? h('div', { className: 'adw-hint' }, t('linear.noProjects'))
+            : filtered.slice(0, 40).map((project) =>
+              h('button', {
+                key: project.id,
+                type: 'button',
+                className: 'adw-issue-row',
+                disabled: busy,
+                onClick: () => onSelect(project.id),
+                title: project.name,
+              },
+                h('span', { className: 'adw-issue-main' },
+                  h('div', { className: 'adw-issue-title' }, project.name),
+                  h('div', { className: 'adw-issue-meta' },
+                    (project.teams || []).map((team) => team.key).join(' · ') || t('linear.noTeam'),
+                    typeof project.progress === 'number' ? h('span', null, `· ${project.progress}%`) : null,
+                  ),
+                ),
+                h('span', { className: 'adw-ok', style: { fontSize: 10.5 } }, t('linear.use')),
+              ),
+            ),
+        ),
+        h('button', { type: 'button', className: 'adw-btn', style: { marginTop: 8 }, onClick: onCreate }, t('linear.newProject')),
+      )
+    }
+
+    function ProjectCreateForm({ t, busy, onSubmit, onCancel }) {
+      const [name, setName] = React.useState('')
+      const [description, setDescription] = React.useState('')
+      return h('div', { className: 'adw-card' },
+        h('div', { className: 'adw-card-title' }, t('linear.newProject')),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('input', {
+            className: 'adw-input',
+            placeholder: t('linear.projectName'),
+            value: name,
+            onChange: (event) => setName(event.target.value),
+            'aria-label': t('linear.projectName'),
+          }),
+          h('input', {
+            className: 'adw-input',
+            placeholder: t('linear.projectDescription'),
+            value: description,
+            onChange: (event) => setDescription(event.target.value),
+            'aria-label': t('linear.projectDescription'),
+          }),
+          h('div', { className: 'adw-form-row' },
+            h('button', {
+              type: 'button',
+              className: 'adw-btn adw-btn-primary',
+              disabled: busy || !name.trim(),
+              onClick: () => onSubmit(name.trim(), description.trim()),
+            }, t('linear.create')),
+            h('button', { type: 'button', className: 'adw-btn', onClick: onCancel }, t('common.cancel')),
+          ),
+        ),
+      )
+    }
+
+    const LANE_COLORS = ['#60a5fa', '#34d399', '#f59e0b', '#a78bfa', '#f472b6', '#22d3ee', '#fb7185', '#94a3b8']
+
+    const LANE_LIMIT = 10
+
+    /** Classic lane assignment over `git log` order, newest first. */
+    function computeGitRows(commits) {
+      const lanes = []
+      const rows = []
+      const printed = new Set()
+      let laneCount = 1
+      for (const commit of commits) {
+        const sha = commit.sha || commit.shortSha
+        // A lane waiting for an already-printed commit is stale; freeing it
+        // keeps the graph narrow even when history is not parent-first.
+        for (let index = 0; index < lanes.length; index += 1) {
+          if (lanes[index] && printed.has(lanes[index])) lanes[index] = null
+        }
+        const before = lanes.slice()
+        let lane = lanes.indexOf(sha)
+        if (lane === -1) {
+          lane = lanes.indexOf(null)
+          if (lane === -1) {
+            lane = lanes.length
+            lanes.push(null)
+          }
+        }
+        const parents = (commit.parents || []).filter((parent) => parent && !printed.has(parent))
+        const segments = []
+        const laneTotal = Math.max(before.length, lanes.length)
+        for (let index = 0; index < laneTotal; index += 1) {
+          if (index === lane) continue
+          if (!before[index] && !lanes[index]) continue
+          segments.push({ lane: index, from: 0, to: 34 })
+        }
+        const hasAbove = Boolean(before[lane])
+        const merges = []
+        let firstParentLane = parents.length > 0 ? lanes.indexOf(parents[0]) : -1
+        if (firstParentLane === lane) firstParentLane = -1
+        for (let index = 1; index < parents.length; index += 1) {
+          let target = lanes.indexOf(parents[index])
+          if (target === -1) {
+            target = lanes.findIndex((value, position) => value === null && position !== lane)
+            if (target === -1) {
+              lanes.push(parents[index])
+              target = lanes.length - 1
+            } else {
+              lanes[target] = parents[index]
+            }
+          }
+          if (target !== lane) merges.push({ to: target })
+        }
+        let hasBelow = false
+        if (parents.length > 0) {
+          if (firstParentLane !== -1) {
+            // The first parent already lives in another lane: branch back to it.
+            merges.push({ to: firstParentLane })
+            lanes[lane] = null
+          } else {
+            lanes[lane] = parents[0]
+            hasBelow = true
+          }
+        } else {
+          lanes[lane] = null
+        }
+        printed.add(sha)
+        while (lanes.length > 0 && lanes[lanes.length - 1] === null) lanes.pop()
+        laneCount = Math.max(laneCount, before.length, lanes.length, lane + 1)
+        rows.push({
+          sha,
+          shortSha: commit.shortSha || String(sha || '').slice(0, 7),
+          subject: commit.subject || '',
+          date: commit.date || '',
+          author: commit.author || '',
+          lane,
+          x: 8 + lane * 12,
+          segments,
+          merges,
+          hasAbove,
+          hasBelow,
+        })
+      }
+      if (laneCount > LANE_LIMIT) {
+        for (const row of rows) {
+          row.lane = Math.min(row.lane, LANE_LIMIT - 1)
+          row.x = 8 + row.lane * 12
+          row.segments = row.segments.filter((segment) => segment.lane < LANE_LIMIT)
+          row.merges = row.merges.map((merge) => ({ to: Math.min(merge.to, LANE_LIMIT - 1) }))
+        }
+        laneCount = LANE_LIMIT
+      }
+      for (const row of rows) row.laneCount = laneCount
+      return rows
+    }
+
+    function GitGraph({ commits, t }) {
+      const rows = React.useMemo(() => computeGitRows(commits || []), [commits])
+      if (rows.length === 0) return h('div', { className: 'adw-hint' }, t('architect.noCommits'))
+      const laneCount = Math.max(1, rows[0].laneCount || 1)
+      const graphWidth = laneCount * 12 + 10
+      return h('div', { className: 'adw-gitgraph' },
+        rows.map((row) =>
+          h('div', { key: row.sha, className: 'adw-git-row' },
+            h('svg', {
+              width: graphWidth,
+              height: 34,
+              viewBox: `0 0 ${graphWidth} 34`,
+              'aria-hidden': true,
+            },
+              row.segments.map((segment) =>
+                h('line', {
+                  key: `s${segment.lane}`,
+                  x1: 8 + segment.lane * 12,
+                  y1: segment.from,
+                  x2: 8 + segment.lane * 12,
+                  y2: segment.to,
+                  stroke: LANE_COLORS[segment.lane % LANE_COLORS.length],
+                  strokeWidth: 1.3,
+                  opacity: 0.65,
+                }),
+              ),
+              row.hasAbove ? h('line', {
+                x1: row.x,
+                y1: 0,
+                x2: row.x,
+                y2: 17,
+                stroke: LANE_COLORS[row.lane % LANE_COLORS.length],
+                strokeWidth: 1.4,
+                opacity: 0.75,
+              }) : null,
+              row.hasBelow ? h('line', {
+                x1: row.x,
+                y1: 17,
+                x2: row.x,
+                y2: 34,
+                stroke: LANE_COLORS[row.lane % LANE_COLORS.length],
+                strokeWidth: 1.4,
+                opacity: 0.75,
+              }) : null,
+              row.merges.map((merge, index) => {
+                const targetX = 8 + merge.to * 12
+                return h('path', {
+                  key: `m${index}`,
+                  d: `M ${row.x} 17 C ${row.x} 26, ${targetX} 24, ${targetX} 34`,
+                  fill: 'none',
+                  stroke: LANE_COLORS[merge.to % LANE_COLORS.length],
+                  strokeWidth: 1.2,
+                  opacity: 0.6,
+                })
+              }),
+              h('circle', {
+                cx: row.x,
+                cy: 17,
+                r: 4.5,
+                fill: LANE_COLORS[row.lane % LANE_COLORS.length],
+                stroke: 'var(--dsw-alias-bg-base)',
+                strokeWidth: 1.5,
+              }),
+            ),
+            h('div', { className: 'adw-git-main' },
+              h('div', { className: 'adw-git-subject' }, row.subject || '—'),
+              h('div', { className: 'adw-git-meta' },
+                `${row.shortSha}${row.date ? ` · ${row.date}` : ''}${row.author ? ` · ${row.author}` : ''}`,
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    function ArchitectGit({ git, t, sessionId, reload }) {
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const local = (git.branches || []).filter((branch) => !branch.remote)
+      const remote = (git.branches || []).filter((branch) => branch.remote)
+      const initRepo = async () => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          await postJson('/git/init', { sessionId })
+          await reload()
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+      if (!git.isRepo) {
+        return h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('architect.notRepo')),
+          h('div', { className: 'adw-hint' }, t('architect.notRepoBody')),
+          h('div', { className: 'adw-form-row', style: { marginTop: 8 } },
+            h('button', {
+              type: 'button',
+              className: 'adw-btn adw-btn-primary',
+              disabled: busy,
+              onClick: () => void initRepo(),
+            }, busy ? t('git.initializing') : t('git.init')),
+          ),
+          notice ? h('div', { className: 'adw-hint', style: { marginTop: 6 } }, notice) : null,
+        )
+      }
+      return h(React.Fragment, null,
+        h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' },
+            h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+              h(GitBranch),
+              git.github || (git.root ? git.root.split(/[\\/]/).filter(Boolean).slice(-1)[0] : 'Repository'),
+            ),
+            git.dirty
+              ? h('span', { className: 'adw-warn', style: { fontSize: 11 } }, t('architect.dirty', { count: git.dirtyCount }))
+              : h('span', { className: 'adw-ok', style: { fontSize: 11 } }, t('architect.clean')),
+          ),
+          h('div', { className: 'adw-kv', style: { marginBottom: 8 } },
+            h('span', null, h('b', null, git.branch || 'HEAD')),
+            h('span', null, `@ ${git.head || '—'}`),
+            git.ahead ? h('span', { className: 'adw-ok' }, `↑${git.ahead}`) : null,
+            git.behind ? h('span', { className: 'adw-warn' }, `↓${git.behind}`) : null,
+            git.remote ? h('span', { className: 'adw-mono', style: { fontSize: 10.5 } }, git.remote) : null,
+          ),
+          h('div', { className: 'adw-hint adw-mono', style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, git.root || ''),
+        ),
+        h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('architect.branches'), h('span', { className: 'adw-hint' }, `${local.length} local · ${remote.length} remote`)),
+          local.slice(0, 30).map((branch) =>
+            h('div', { key: branch.name, className: 'adw-branch' },
+              h('span', { className: 'adw-dot', style: { background: branch.current ? '#34d399' : 'var(--dsw-alias-border-l2)', marginTop: 5 } }),
+              h('span', { className: 'adw-grow' },
+                h('div', { className: 'adw-branch-name' }, branch.name, branch.current ? h('span', { className: 'adw-ok' }, '  ●') : null),
+                h('div', { className: 'adw-branch-sub' }, `${branch.shortSha || ''} ${branch.subject || ''}`),
+              ),
+            ),
+          ),
+          remote.length > 0
+            ? h('details', { style: { marginTop: 4 } },
+              h('summary', { className: 'adw-collapse' }, t('architect.remoteBranches', { count: remote.length })),
+              remote.slice(0, 40).map((branch) =>
+                h('div', { key: branch.name, className: 'adw-branch' },
+                  h('span', { className: 'adw-dot', style: { background: 'var(--dsw-alias-label-quaternary)', marginTop: 5 } }),
+                  h('span', { className: 'adw-grow' },
+                    h('div', { className: 'adw-branch-name' }, branch.name),
+                    h('div', { className: 'adw-branch-sub' }, `${branch.shortSha || ''} ${branch.subject || ''}`),
+                  ),
+                ),
+              ),
+            )
+            : null,
+        ),
+        h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('architect.commitTree'), h('span', { className: 'adw-hint' }, `${(git.commits || []).length} commits`)),
+          h(GitGraph, { commits: git.commits, t }),
+        ),
+      )
+    }
+
+    function GitHubSection({ github, data, t, saveCred, clearCred, reload }) {
+      const status = data.providers?.github || {}
+      const [busy, setBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState(null)
+      const [remoteUrl, setRemoteUrl] = React.useState('')
+
+      const initRepo = async () => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          await postJson('/git/init', { sessionId: data.sessionId })
+          await reload()
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const setRemote = async () => {
+        if (!remoteUrl.trim()) return
+        setBusy(true)
+        setNotice(null)
+        try {
+          await postJson('/git/remote', { sessionId: data.sessionId, url: remoteUrl.trim() })
+          setRemoteUrl('')
+          await reload()
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const detect = async () => {
+        setBusy(true)
+        setNotice(null)
+        try {
+          const result = await postJson('/github/detect', {})
+          await reload()
+          if (!result?.status?.configured) setNotice(t('github.notFound'))
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const sourceLabel = status.source === 'gh'
+        ? t('github.source.gh', { account: github?.account || status.account || 'GitHub CLI' })
+        : status.source === 'store'
+          ? t('github.source.store')
+          : status.source === 'env'
+            ? t('github.source.env')
+            : status.source === 'git'
+              ? t('github.source.git')
+              : null
+
+      if (!github?.configured) {
+        return h('div', { className: 'adw-auth' },
+          h('div', { className: 'adw-auth-head' },
+            h(GitBranch, { size: 13 }),
+            'GitHub',
+            h('span', { className: `adw-auth-status ${status.ghLoggedIn ? 'adw-ok' : 'adw-warn'}` },
+              status.ghLoggedIn ? t('github.ghReady') : status.ghInstalled ? t('github.ghLoggedOut') : t('github.ghMissing')),
+          ),
+          h('div', { className: 'adw-hint' }, t('github.recommend')),
+          h('div', { className: 'adw-step' },
+            h('span', { className: 'adw-step-num' }, '1'),
+            h('span', null, t('github.step1')),
+          ),
+          h('div', { className: 'adw-step' },
+            h('span', { className: 'adw-step-num' }, '2'),
+            h('span', null, h('code', { className: 'adw-code' }, 'gh auth login'), ' ', t('github.step2')),
+          ),
+          h('div', { className: 'adw-step' },
+            h('span', { className: 'adw-step-num' }, '3'),
+            h('span', null, t('github.step3')),
+          ),
+          h('div', { className: 'adw-form-row' },
+            h('button', { type: 'button', className: 'adw-btn adw-btn-primary', disabled: busy, onClick: () => void detect() },
+              busy ? t('github.detecting') : t('github.detect')),
+            h('button', { type: 'button', className: 'adw-btn', onClick: () => openExternal('https://cli.github.com/') },
+              t('github.installGh'), h(External, { size: 10 })),
+          ),
+          notice ? h('div', { className: 'adw-error' }, notice) : null,
+          h('details', { className: 'adw-card' },
+            h('summary', { className: 'adw-card-title', style: { cursor: 'pointer', marginBottom: 0 } }, t('github.manual')),
+            h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 7 } },
+              h('div', { className: 'adw-hint' }, t('github.manualHint')),
+              h('button', {
+                type: 'button',
+                className: 'adw-btn',
+                onClick: () => openExternal('https://github.com/settings/tokens/new?scopes=repo&description=AI%20Dev%20Workflow'),
+              }, t('github.createToken'), h(External, { size: 10 })),
+              h(CredentialCard, {
+                provider: 'github',
+                status: data.providers?.github,
+                onSave: saveCred,
+                onClear: clearCred,
+                t,
+                hint: t('github.tokenHint'),
+              }),
+            ),
+          ),
+        )
+      }
+
+      const repo = github.repo
+      const pulls = github.pulls || []
+
+      if (!repo) {
+        const git = data.git || {}
+        const remote = git.remote || github.remote || null
+        const reason = !git.isRepo ? 'noRepo' : remote ? 'notGithub' : 'noRemote'
+        return h('div', { className: 'adw-auth' },
+          h('div', { className: 'adw-auth-head' },
+            h(GitBranch, { size: 13 }),
+            'GitHub',
+            h('span', { className: 'adw-auth-status adw-ok' }, t('github.connectedNoRepo')),
+          ),
+          sourceLabel ? h('div', { className: 'adw-chip' }, h(Lock, { size: 9 }), sourceLabel) : null,
+          h('div', { className: 'adw-hint' }, t(`github.${reason}Body`)),
+          remote && reason !== 'noRepo' ? h('div', { className: 'adw-hint adw-mono', style: { overflowWrap: 'anywhere' } }, remote) : null,
+          reason === 'noRepo'
+            ? h('div', { className: 'adw-form-row' },
+              h('button', {
+                type: 'button',
+                className: 'adw-btn adw-btn-primary',
+                disabled: busy,
+                onClick: () => void initRepo(),
+              }, busy ? t('git.initializing') : t('git.init')),
+            )
+            : h('div', { className: 'adw-form-row' },
+              h('input', {
+                className: 'adw-input',
+                placeholder: 'https://github.com/owner/repo.git',
+                value: remoteUrl,
+                onChange: (event) => setRemoteUrl(event.target.value),
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter') void setRemote()
+                },
+                'aria-label': t('git.remoteUrl'),
+              }),
+              h('button', {
+                type: 'button',
+                className: 'adw-btn adw-btn-primary',
+                disabled: busy || !remoteUrl.trim(),
+                onClick: () => void setRemote(),
+              }, t('git.setRemote')),
+            ),
+          h('div', { className: 'adw-hint' }, t('github.stillWorks')),
+          h('div', { className: 'adw-form-row' },
+            h('button', { type: 'button', className: 'adw-btn', onClick: () => void reload() }, t('common.refresh')),
+            h('button', { type: 'button', className: 'adw-btn', disabled: busy, onClick: () => void detect() }, t('github.detect')),
+          ),
+          notice ? h('div', { className: 'adw-error' }, notice) : null,
+          h('details', { className: 'adw-card' },
+            h('summary', { className: 'adw-card-title', style: { cursor: 'pointer', marginBottom: 0 } }, t('github.override')),
+            h('div', { style: { marginTop: 8 } },
+              h(CredentialCard, {
+                provider: 'github',
+                status: data.providers?.github,
+                onSave: saveCred,
+                onClear: clearCred,
+                t,
+                hint: t('github.tokenHint'),
+              }),
+            ),
+          ),
+        )
+      }
+
+      const connected = h('div', { className: 'adw-card' },
+        h('div', { className: 'adw-card-title' },
+          h('span', null, 'GitHub'),
+          h('span', { className: github.error ? 'adw-warn' : 'adw-ok', style: { fontSize: 11, fontWeight: 500 } },
+            repo ? repo.fullName : t('architect.githubConnected')),
+        ),
+        sourceLabel ? h('div', { className: 'adw-chip', style: { marginBottom: 8 } }, h(Lock, { size: 9 }), sourceLabel) : null,
+        github.error ? h('div', { className: 'adw-error', style: { marginBottom: 7 } }, github.error) : null,
+        repo
+          ? h('div', { className: 'adw-kv', style: { marginBottom: 8 } },
+            h('span', null, h('b', null, repo.defaultBranch || 'main')),
+            h('span', null, repo.private ? t('architect.privateRepo') : t('architect.publicRepo')),
+            repo.openIssues !== null ? h('span', null, `${repo.openIssues} open issues`) : null,
+            repo.url ? h('button', { type: 'button', className: 'adw-btn', style: { height: 22, marginLeft: 'auto' }, onClick: () => openExternal(repo.url) }, 'GitHub', h(External, { size: 10 })) : null,
+          )
+          : null,
+        repo
+          ? h('div', { className: 'adw-card-title', style: { marginTop: 2 } },
+            t('architect.openPulls'),
+            h('span', { className: 'adw-hint' }, String(pulls.length)),
+          )
+          : null,
+        repo && pulls.length === 0 ? h('div', { className: 'adw-hint' }, t('architect.noPulls')) : null,
+        repo
+          ? h('div', { className: 'adw-issue-list' },
+            pulls.slice(0, 12).map((pull) =>
+              h('button', {
+                key: pull.number,
+                type: 'button',
+                className: 'adw-issue-row',
+                onClick: () => openExternal(pull.url),
+                title: pull.title,
+              },
+                h('span', { className: 'adw-issue-key' }, `#${pull.number}`),
+                h('span', { className: 'adw-issue-main' },
+                  h('div', { className: 'adw-issue-title' }, pull.title),
+                  h('div', { className: 'adw-issue-meta' },
+                    pull.head && pull.base ? h('span', { className: 'adw-mono' }, `${pull.head} → ${pull.base}`) : null,
+                    pull.author ? h('span', null, `· ${pull.author}`) : null,
+                    pull.draft ? h('span', { className: 'adw-warn' }, '· draft') : null,
+                  ),
+                ),
+              ),
+            ),
+          )
+          : null,
+        h('details', { style: { marginTop: 8 } },
+          h('summary', { className: 'adw-collapse' }, t('github.override')),
+          h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 7 } },
+            h('div', { className: 'adw-hint' }, t('github.overrideHint')),
+            h(CredentialCard, {
+              provider: 'github',
+              status: data.providers?.github,
+              onSave: saveCred,
+              onClear: clearCred,
+              t,
+              hint: t('github.tokenHint'),
+            }),
+            h('button', { type: 'button', className: 'adw-btn', disabled: busy, onClick: () => void detect() }, t('github.detect')),
+          ),
+        ),
+        notice ? h('div', { className: 'adw-error' }, notice) : null,
+      )
+      return connected
+    }
+
+    function BuilderPanel({ data, t, busy, bindIssue, saveCred, clearCred, saveSettings, reload }) {
+      const issue = data.issue
+      const linear = data.linear || {}
+      if (!issue) {
+        return h(React.Fragment, null,
+          linear.error ? h('div', { className: 'adw-card adw-error' }, linear.error) : null,
+          !linear.configured ? h(CredentialCard, {
+            provider: 'linear',
+            status: data.providers?.linear,
+            onSave: saveCred,
+            onClear: clearCred,
+            t,
+            hint: t('planner.connectHint'),
+          }) : null,
+          linear.configured && linear.needsTeam ? h('div', { className: 'adw-card' },
+            h('div', { className: 'adw-card-title' }, t('planner.chooseTeam')),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              (linear.teams || []).map((team) =>
+                h('button', {
+                  key: team.id,
+                  type: 'button',
+                  className: 'adw-btn',
+                  disabled: busy,
+                  onClick: () => void saveSettings({ linearTeamKey: team.key }),
+                }, `${team.key} · ${team.name}`),
+              ),
+            ),
+          ) : null,
+          linear.configured && !linear.needsTeam ? h(IssuePicker, {
+            issues: linear.issues || [],
+            onBind: bindIssue,
+            busy,
+            t,
+          }) : null,
+          !linear.configured ? h('div', { className: 'adw-empty' }, t('builder.unboundEmpty')) : null,
+        )
+      }
+      const criteria = extractCriteria(issue.description)
+      const done = criteria.filter((item) => item.done).length
+      return h(React.Fragment, null,
+        h('div', { className: 'adw-issue-hero' },
+          h('div', { className: 'adw-kv', style: { justifyContent: 'space-between' } },
+            h('span', { className: 'adw-issue-key' }, issue.identifier),
+            h('span', { className: 'adw-state' },
+              h('span', { className: 'adw-dot', style: { background: issue.state?.color || GROUP_COLOR[issue.state?.group] } }),
+              issue.state?.name || '',
+            ),
+          ),
+          h('h2', null, issue.title),
+          h('div', { className: 'adw-kv' },
+            issue.priorityLabel ? h('span', null, issue.priorityLabel) : null,
+            issue.assignee ? h('span', null, `· ${issue.assignee}`) : null,
+            issue.project ? h('span', null, `· ${issue.project.name}`) : null,
+            issue.team ? h('span', null, `· ${issue.team.key}`) : null,
+            issue.url ? h('button', { type: 'button', className: 'adw-btn', style: { marginLeft: 'auto', height: 22 }, onClick: () => openExternal(issue.url) }, t('builder.openLinear'), h(External, { size: 10 })) : null,
+          ),
+          (issue.labels || []).length > 0 ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 } },
+            issue.labels.map((label) =>
+              h('span', {
+                key: label.name,
+                style: {
+                  fontSize: 10,
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  border: `1px solid ${label.color || 'var(--dsw-alias-border-l1)'}`,
+                  color: 'var(--dsw-alias-label-secondary)',
+                },
+              }, label.name),
+            ),
+          ) : null,
+        ),
+        issue.description ? h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('builder.description')),
+          h(DescriptionBlock, { text: issue.description }),
+        ) : null,
+        criteria.length > 0 ? h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('builder.acceptance'), h('span', { className: 'adw-hint' }, `${done}/${criteria.length}`)),
+          criteria.map((item, index) =>
+            h('div', { key: index, className: 'adw-ac' },
+              h('span', { className: `adw-ac-box${item.done ? ' done' : ''}` }, item.done ? h(Check) : null),
+              h('span', null, item.text),
+            ),
+          ),
+        ) : null,
+        h('div', null,
+          h('div', { className: 'adw-card-title', style: { marginBottom: 6 } }, t('builder.neighbors')),
+          h('div', { className: 'adw-neighbors' },
+            h(NeighborCard, { direction: 'prev', issue: data.previous, t }),
+            h(NeighborCard, { direction: 'next', issue: data.next, t }),
+          ),
+        ),
+        h('div', { className: 'adw-hint' }, t('builder.boundNote')),
+      )
+    }
+
+    function NeighborCard({ direction, issue, t }) {
+      const label = direction === 'prev' ? t('builder.previousIssue') : t('builder.nextIssue')
+      if (!issue) {
+        return h('div', { className: 'adw-neighbor-card', style: { opacity: 0.55, cursor: 'default' } },
+          h('div', { className: 'adw-hint', style: { display: 'flex', alignItems: 'center', gap: 4 } },
+            direction === 'prev' ? h(ArrowLeft) : h(ArrowRight), label),
+          h('div', { className: 'adw-issue-title', style: { color: 'var(--dsw-alias-label-quaternary)' } }, t('builder.none')),
+        )
+      }
+      return h('button', {
+        type: 'button',
+        className: 'adw-neighbor-card',
+        onClick: () => openExternal(issue.url),
+        title: issue.title,
+      },
+        h('div', { className: 'adw-hint', style: { display: 'flex', alignItems: 'center', gap: 4 } },
+          direction === 'prev' ? h(ArrowLeft) : h(ArrowRight), label,
+          h('span', { className: 'adw-issue-key', style: { marginLeft: 'auto' } }, issue.identifier),
+        ),
+        h('div', { className: 'adw-issue-title' }, issue.title),
+      )
+    }
+
+    function ReviewerPanel({ data, t }) {
+      const git = data.git || {}
+      const diff = data.diff || {}
+      return h(React.Fragment, null,
+        h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('reviewer.title')),
+          h('div', { className: 'adw-hint' }, t('reviewer.hint')),
+        ),
+        git.isRepo ? h('div', { className: 'adw-card' },
+          h('div', { className: 'adw-card-title' }, t('architect.commitTree')),
+          h('div', { className: 'adw-kv' }, h('span', null, h('b', null, git.branch)), h('span', null, `@ ${git.head}`), git.dirty ? h('span', { className: 'adw-warn' }, t('architect.dirty', { count: git.dirtyCount })) : null),
+          diff.stat ? h('pre', { className: 'adw-graph', style: { marginTop: 8, maxHeight: 220 } }, diff.stat) : null,
+        ) : null,
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Panel tab title                                                   */
+    /* ---------------------------------------------------------------- */
+
+    function PanelTitle({ sessionId, t }) {
+      const [state] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId ?? '')}`, 30000)
+      const role = state.data?.role
+      const label = role === 'planner'
+        ? t('panel.brainstorm')
+        : role === 'architect'
+          ? t('panel.planning')
+          : role === 'builder'
+            ? t('panel.issue')
+            : role === 'reviewer'
+              ? t('panel.review')
+              : t('panel.title')
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+        role ? h('span', { className: 'adw-dot', style: { background: (ROLE_COLOR[role] || ROLE_COLOR.viewer).fg } }) : null,
+        label,
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Builder banner                                                    */
+    /* ---------------------------------------------------------------- */
+
+    function BuilderBanner({ sessionId, t, openPanel }) {
+      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 15000)
+      const data = state.data
+      if (!data || data.role !== 'builder') return null
+      const issue = data.issue
+      if (!issue) {
+        return h('div', { className: 'adw-root', style: { width: '100%', display: 'flex', justifyContent: 'center' } },
+          h('button', {
+            type: 'button',
+            className: 'adw-banner',
+            style: { cursor: 'pointer', textAlign: 'left' },
+            onClick: openPanel,
+          },
+            h('div', { className: 'adw-banner-accent', style: { background: '#f59e0b' } }),
+            h('div', { className: 'adw-banner-main' },
+              h('div', { className: 'adw-banner-top' },
+                h(RoleChip, { role: 'builder', label: 'Builder' }),
+                h('span', { className: 'adw-hint' }, t('banner.noIssue')),
+              ),
+              h('div', { className: 'adw-banner-title' }, t('banner.bindPrompt')),
+            ),
+            h('div', { className: 'adw-banner-actions' }, h('span', { className: 'adw-btn' }, t('banner.openPanel'))),
+          ),
+        )
+      }
+      const criteria = extractCriteria(issue.description)
+      const done = criteria.filter((item) => item.done).length
+      const prev = data.previous
+      const next = data.next
+      return h('div', { className: 'adw-root', style: { width: '100%', display: 'flex', justifyContent: 'center' } },
+        h('div', { className: 'adw-banner' },
+          h('div', { className: 'adw-banner-accent' }),
+          h('div', { className: 'adw-banner-main' },
+            h('div', { className: 'adw-banner-top' },
+              h('span', { className: 'adw-issue-key' }, issue.identifier),
+              h('span', { className: 'adw-state' },
+                h('span', { className: 'adw-dot', style: { background: issue.state?.color || GROUP_COLOR[issue.state?.group] } }),
+                issue.state?.name || '',
+              ),
+              issue.priorityLabel ? h('span', { className: 'adw-hint' }, issue.priorityLabel) : null,
+              criteria.length > 0 ? h('span', { className: 'adw-hint' }, `AC ${done}/${criteria.length}`) : null,
+            ),
+            h('div', { className: 'adw-banner-title', title: issue.title }, issue.title),
+          ),
+          h('div', { className: 'adw-banner-actions' },
+            prev ? h('button', { type: 'button', className: 'adw-neighbor', title: prev.title, onClick: () => openExternal(prev.url) }, h(ArrowLeft), h('span', null, prev.identifier)) : null,
+            next ? h('button', { type: 'button', className: 'adw-neighbor', title: next.title, onClick: () => openExternal(next.url) }, h('span', null, next.identifier), h(ArrowRight)) : null,
+            h('button', { type: 'button', className: 'adw-btn', style: { height: 24, fontSize: 11 }, onClick: openPanel }, t('banner.openPanel')),
+          ),
+        ),
+      )
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Locales                                                           */
+    /* ---------------------------------------------------------------- */
+
+    const en = {
+      'badge.title': 'Current agent: {role}. Click to switch.',
+      'menu.title': 'AI Dev Workflow',
+      'menu.roles': 'Roles in this workspace',
+      'menu.openPlanner': 'Open Planner',
+      'menu.startPlanner': 'Start Planner',
+      'menu.openArchitect': 'Open Architect',
+      'menu.startArchitect': 'Start Architect',
+      'menu.onePerWorkspace': 'One per workspace',
+      'menu.productDiscovery': 'Product discovery → approved brief',
+      'menu.linearPlanning': 'Repository + Linear issue design',
+      'menu.builders': 'Builders',
+      'menu.openBuilder': 'Open {issue}',
+      'menu.newBuilder': 'New builder…',
+      'menu.newBuilderHint': 'Bind one Linear issue to a fresh session',
+      'menu.filterIssues': 'Filter issues',
+      'menu.noIssues': 'No open issues available.',
+      'menu.openPanel': 'Open workflow panel',
+      'menu.openPanelHint': 'Feature map, Linear project or Git tree',
+      'panel.title': 'Workflow',
+      'panel.noRole': 'This session is not a workflow agent. Choose Planner, Architect or a Builder from the role menu in the header.',
+      'panel.viewer': 'Repo viewer is a temporary read-only exploration agent. Findings are returned to Architect; it has no side panel of its own.',
+      'hero.label': 'Workflow',
+      'hero.start': 'Start {role}',
+      'common.refresh': 'Refresh',
+      'common.retry': 'Retry',
+      'common.save': 'Save',
+      'common.updated': 'Updated',
+      'credentials.configured': 'configured ({source})',
+      'credentials.missing': 'not configured',
+      'credentials.save': 'Save key',
+      'credentials.remove': 'Remove',
+      'credentials.saved': 'Saved.',
+      'credentials.removed': 'Removed.',
+      'planner.connectHint': 'Create a personal API key in Linear → Settings → Security & access → Personal API keys, then paste it here. It is stored in the DSH credential store, never in this chat.',
+      'planner.replaceHint': 'Replace or remove the stored Linear key. The value is never shown again.',
+      'planner.chooseTeam': 'Choose a Linear team',
+      'planner.chooseTeamHint': 'You can change the team later under Linear settings.',
+      'planner.allTeams': 'All teams',
+      'planner.lastSynced': 'synced {when} ago',
+      'planner.issueStatus': 'Issues by state',
+      'planner.noIssues': 'No issues visible for this team yet.',
+      'planner.settings': 'Linear settings',
+      'planner.teamKey': 'Team key',
+      'planner.projectId': 'Project id (optional)',
+      'planner.projectPlaceholder': 'Linear project UUID',
+      'planner.projectHint': 'Leave empty to show every issue in the team.',
+      'architect.notRepo': 'This workspace is not a Git checkout.',
+      'architect.notRepoBody': 'The Git tab reads branches, commits and remotes from a checkout in this working directory. There is none yet.',
+      'architect.notRepoHint': 'Create or clone the repository in this working directory, then refresh.',
+      'architect.dirty': '{count} changed',
+      'architect.clean': 'clean',
+      'architect.branches': 'Branches',
+      'architect.remoteBranches': 'Remote branches ({count})',
+      'architect.commitTree': 'Commit graph',
+      'architect.noCommits': 'No commits yet.',
+      'architect.githubToken': 'GitHub token (optional)',
+      'architect.githubConnected': 'connected',
+      'architect.replaceGithubToken': 'Replace GitHub token',
+      'architect.privateRepo': 'private',
+      'architect.publicRepo': 'public',
+      'architect.openPulls': 'Open pull requests',
+      'architect.noPulls': 'No open pull requests.',
+      'architect.githubHint': 'A token is only needed for GitHub-hosted pull request data. The branch tree above is read from the local Git checkout.',
+      'builder.unboundEmpty': 'No Linear issue is bound to this Builder yet. Connect Linear, then choose an issue.',
+      'builder.bindTitle': 'Bind a Linear issue',
+      'builder.bindHint': 'The Builder banner, issue panel and reviewer context use this binding.',
+      'builder.bindSearch': 'Filter by key or title',
+      'builder.bind': 'Bind',
+      'builder.noIssues': 'No open issues available.',
+      'builder.description': 'Issue content',
+      'builder.acceptance': 'Acceptance criteria',
+      'builder.neighbors': 'Previous / next issue',
+      'builder.previousIssue': 'Previous',
+      'builder.nextIssue': 'Next',
+      'builder.none': 'None',
+      'builder.openLinear': 'Open in Linear',
+      'builder.boundNote': 'The Builder session is bound to this issue. Use the workflow header menu to open another builder or start a Reviewer through the subagent tool.',
+      'banner.noIssue': 'No issue bound',
+      'banner.bindPrompt': 'Bind this Builder to a Linear issue',
+      'banner.openPanel': 'Issue panel',
+      'reviewer.title': 'Independent review',
+      'reviewer.hint': 'You are a temporary Reviewer. Verify the issue acceptance criteria, the Git diff and the test evidence supplied by Builder. Return STATUS: PASS, FAIL or BLOCKED.',
+      'common.cancel': 'Cancel',
+      'panel.brainstorm': 'Feature map',
+      'panel.planning': 'Planning',
+      'panel.issue': 'Issue',
+      'panel.review': 'Review',
+      'brainstorm.relate': 'Relations',
+      'brainstorm.timeline': 'Timeline',
+      'brainstorm.search': 'Search feature points',
+      'brainstorm.filterAll': 'All',
+      'brainstorm.filterOpen': 'Open',
+      'brainstorm.filterDecided': 'Decided',
+      'brainstorm.filterQuestion': 'Questions',
+      'brainstorm.emptyTitle': 'No feature points yet',
+      'brainstorm.emptyBody': 'The Planner adds feature points after each turn. Describe a requirement and the map starts growing.',
+      'brainstorm.canvasLabel': 'Feature relationship map',
+      'brainstorm.zoomIn': 'Zoom in',
+      'brainstorm.zoomOut': 'Zoom out',
+      'brainstorm.fit': 'Fit view',
+      'brainstorm.clickHint': 'Click or double-click to jump to this turn',
+      'brainstorm.turnShort': 'Turn {turn}',
+      'brainstorm.noFeature': 'No feature points',
+      'brainstorm.turn': 'Turn {turn}',
+      'brainstorm.updated': 'Updated {when} ago',
+      'brainstorm.turnCount': 'latest turn {turn}',
+      'brainstorm.noAnchor': 'Turn {turn} is not loaded in this conversation.',
+      'brainstorm.noSummary': 'No summary recorded for this point.',
+      'brainstorm.related': 'Related points',
+      'brainstorm.locate': 'Jump to conversation',
+      'brainstorm.close': 'Close',
+      'brainstorm.kind.idea': 'Idea',
+      'brainstorm.kind.decision': 'Decision',
+      'brainstorm.kind.requirement': 'Requirement',
+      'brainstorm.kind.constraint': 'Constraint',
+      'brainstorm.kind.question': 'Question',
+      'brainstorm.kind.out-of-scope': 'Out of scope',
+      'brainstorm.status.open': 'Open',
+      'brainstorm.status.decided': 'Decided',
+      'brainstorm.status.parked': 'Parked',
+      'brainstorm.status.rejected': 'Rejected',
+      'brainstorm.priority.now': 'Now',
+      'brainstorm.priority.next': 'Next',
+      'brainstorm.priority.later': 'Later',
+      'architect.tabLinear': 'Linear',
+      'architect.tabGit': 'Git',
+      'linear.connectHint': 'The Architect panel plans against one Linear project. Connect a personal API key to choose or create that project.',
+      'linear.step1': 'Open Linear -> Settings -> Security and access -> Personal API keys.',
+      'linear.step2': 'Create a key, then paste it below. It is stored in the DSH credential store, never in this chat.',
+      'linear.openSettings': 'Open Linear API settings',
+      'linear.keyHint': 'Paste a personal Linear API key (lin_api_...).',
+      'linear.chooseTeam': 'Choose a Linear team',
+      'linear.chooseTeamHint': 'The Architect plans and files issues in this team.',
+      'linear.project': 'Linear project',
+      'linear.searchProjects': 'Search projects',
+      'linear.noProjects': 'No projects visible for this team yet.',
+      'linear.use': 'Use',
+      'linear.newProject': 'New project',
+      'linear.projectName': 'Project name',
+      'linear.projectDescription': 'Description (optional)',
+      'linear.create': 'Create project',
+      'linear.noTeam': 'No team',
+      'linear.locked': 'Locked',
+      'linear.unlocked': 'Not locked',
+      'linear.lockedHint': 'New issues and the panel are pinned to this project. Unlock to switch.',
+      'linear.unlock': 'Unlock',
+      'linear.changeProject': 'Change project',
+      'linear.open': 'Open in Linear',
+      'linear.issues': 'Issues',
+      'linear.noIssues': 'No issues in this project yet.',
+      'github.ghReady': 'gh CLI connected',
+      'github.ghLoggedOut': 'gh installed, not signed in',
+      'github.ghMissing': 'gh CLI not found',
+      'github.recommend': 'Recommended: sign in with the GitHub CLI. It configures git push and pull as well as this panel.',
+      'github.step1': 'Install the GitHub CLI once (winget install GitHub.cli).',
+      'github.step2': 'Sign in with your browser in a terminal.',
+      'github.step3': 'Come back and re-detect; git uses the same login.',
+      'github.detect': 'Detect sign-in',
+      'github.detecting': 'Detecting...',
+      'github.installGh': 'Get GitHub CLI',
+      'github.manual': 'Use a personal access token instead',
+      'github.manualHint': 'Only needed when the CLI cannot be used. The link pre-fills the repo scope.',
+      'github.createToken': 'Create a token',
+      'github.tokenHint': 'Paste a personal access token (ghp_... or github_pat_...).',
+      'github.source.gh': 'GitHub CLI · {account}',
+      'github.source.store': 'saved token',
+      'github.source.env': 'environment variable',
+      'github.source.git': 'git credential store',
+      'github.override': 'Replace or remove credentials',
+      'github.overrideHint': 'A saved token or environment variable takes priority over the GitHub CLI.',
+      'github.notFound': 'No GitHub sign-in was found yet. Finish gh auth login, then detect again.',
+      'github.connectedNoRepo': 'signed in, no repository here',
+      'github.noRepoBody': 'GitHub is connected, but this working directory has no Git repository, so there is no origin remote to read.',
+      'github.noRemoteBody': 'This checkout has no origin remote, so there is no GitHub repository to read.',
+      'github.notGithubBody': 'The origin remote is not a github.com URL, so repository and pull-request data cannot be read.',
+      'github.repoReady': 'Repository already initialized.',
+      'github.stillWorks': 'The Git tab still shows local branches and commits.',
+      'git.init': 'Initialize Git repository',
+      'git.initializing': 'Initializing...',
+      'git.setRemote': 'Set origin',
+      'git.remoteUrl': 'GitHub repository URL',
+      'brainstorm.nearTurn': 'Turn {wanted} is not loaded yet; jumped to turn {turn}.',
+    }
+
+    const zh = {
+      'badge.title': '当前智能体：{role}。点击切换。',
+      'menu.title': 'AI 开发工作流',
+      'menu.roles': '此工作区中的角色',
+      'menu.openPlanner': '打开 Planner',
+      'menu.startPlanner': '启动 Planner',
+      'menu.openArchitect': '打开 Architect',
+      'menu.startArchitect': '启动 Architect',
+      'menu.onePerWorkspace': '每个工作区一个',
+      'menu.productDiscovery': '产品探索 → 已批准简报',
+      'menu.linearPlanning': '仓库调研 + Linear Issue 设计',
+      'menu.builders': 'Builder 会话',
+      'menu.openBuilder': '打开 {issue}',
+      'menu.newBuilder': '新建 Builder…',
+      'menu.newBuilderHint': '把一个 Linear Issue 绑定到全新会话',
+      'menu.filterIssues': '筛选 Issue',
+      'menu.noIssues': '没有可用的未完成 Issue。',
+      'menu.openPanel': '打开工作流侧边栏',
+      'menu.openPanelHint': '功能图谱、Linear 项目或 Git 树',
+      'panel.title': '工作流',
+      'panel.noRole': '当前会话不是工作流智能体。请从标题栏的角色菜单选择 Planner、Architect 或 Builder。',
+      'panel.viewer': 'Repo viewer 是临时只读调查智能体，结果返回给 Architect，没有独立侧边栏。',
+      'hero.label': '工作流',
+      'hero.start': '启动 {role}',
+      'common.refresh': '刷新',
+      'common.retry': '重试',
+      'common.save': '保存',
+      'common.updated': '更新于',
+      'credentials.configured': '已配置（{source}）',
+      'credentials.missing': '未配置',
+      'credentials.save': '保存 Key',
+      'credentials.remove': '移除',
+      'credentials.saved': '已保存。',
+      'credentials.removed': '已移除。',
+      'planner.connectHint': '在 Linear → Settings → Security & access → Personal API keys 创建个人 API Key，然后粘贴到这里。Key 保存在 DSH 凭据库中，不会写入对话。',
+      'planner.replaceHint': '替换或移除已保存的 Linear Key。保存后不会再显示原值。',
+      'planner.chooseTeam': '选择 Linear 团队',
+      'planner.chooseTeamHint': '之后可以在 Linear 设置中修改。',
+      'planner.allTeams': '全部团队',
+      'planner.lastSynced': '{when} 前同步',
+      'planner.issueStatus': '按状态分组',
+      'planner.noIssues': '此团队暂无可显示的 Issue。',
+      'planner.settings': 'Linear 设置',
+      'planner.teamKey': '团队 Key',
+      'planner.projectId': '项目 ID（可选）',
+      'planner.projectPlaceholder': 'Linear 项目 UUID',
+      'planner.projectHint': '留空则显示团队中的全部 Issue。',
+      'architect.notRepo': '当前工作区不是 Git 仓库。',
+      'architect.notRepoBody': 'Git 标签页从当前工作目录的仓库读取分支、提交和远程地址，这里还没有仓库。',
+      'architect.notRepoHint': '在当前工作目录创建或克隆仓库后刷新。',
+      'architect.dirty': '{count} 个变更',
+      'architect.clean': '干净',
+      'architect.branches': '分支',
+      'architect.remoteBranches': '远程分支（{count}）',
+      'architect.commitTree': '提交图',
+      'architect.noCommits': '还没有提交。',
+      'architect.githubToken': 'GitHub Token（可选）',
+      'architect.githubConnected': '已连接',
+      'architect.replaceGithubToken': '替换 GitHub Token',
+      'architect.privateRepo': '私有仓库',
+      'architect.publicRepo': '公开仓库',
+      'architect.openPulls': '打开的 Pull Request',
+      'architect.noPulls': '没有打开的 Pull Request。',
+      'architect.githubHint': '只有读取 GitHub PR 数据时才需要 Token；上方的分支树来自本地 Git 仓库。',
+      'builder.unboundEmpty': '此 Builder 尚未绑定 Linear Issue。请先连接 Linear，再选择 Issue。',
+      'builder.bindTitle': '绑定 Linear Issue',
+      'builder.bindHint': 'Builder 顶部横幅、Issue 面板和 Reviewer 上下文都使用该绑定。',
+      'builder.bindSearch': '按 Key 或标题筛选',
+      'builder.bind': '绑定',
+      'builder.noIssues': '没有可用的未完成 Issue。',
+      'builder.description': 'Issue 内容',
+      'builder.acceptance': '验收标准',
+      'builder.neighbors': '前置 / 后置 Issue',
+      'builder.previousIssue': '前置',
+      'builder.nextIssue': '后置',
+      'builder.none': '无',
+      'builder.openLinear': '在 Linear 中打开',
+      'builder.boundNote': '该 Builder 已绑定到此 Issue。用标题栏的工作流菜单打开其他 Builder，或通过 subagent 工具启动 Reviewer。',
+      'banner.noIssue': '未绑定 Issue',
+      'banner.bindPrompt': '为这个 Builder 绑定一个 Linear Issue',
+      'banner.openPanel': 'Issue 面板',
+      'reviewer.title': '独立验收',
+      'reviewer.hint': '你是临时 Reviewer。请根据 Issue 验收标准、Git diff 和 Builder 提供的测试证据独立判断，返回 STATUS: PASS、FAIL 或 BLOCKED。',
+      'common.cancel': '取消',
+      'panel.brainstorm': '功能图谱',
+      'panel.planning': '规划',
+      'panel.issue': 'Issue',
+      'panel.review': '验收',
+      'brainstorm.relate': '关系图',
+      'brainstorm.timeline': '时间轴',
+      'brainstorm.search': '搜索功能点',
+      'brainstorm.filterAll': '全部',
+      'brainstorm.filterOpen': '待定',
+      'brainstorm.filterDecided': '已定',
+      'brainstorm.filterQuestion': '问题',
+      'brainstorm.emptyTitle': '还没有功能点',
+      'brainstorm.emptyBody': 'Planner 会在每轮对话后整理出功能点。先描述一个需求，图谱就会开始生长。',
+      'brainstorm.canvasLabel': '功能关系图',
+      'brainstorm.zoomIn': '放大',
+      'brainstorm.zoomOut': '缩小',
+      'brainstorm.fit': '适应视图',
+      'brainstorm.clickHint': '单击或双击定位到这一轮对话',
+      'brainstorm.turnShort': '第 {turn} 轮',
+      'brainstorm.noFeature': '本轮无功能点',
+      'brainstorm.turn': '第 {turn} 轮',
+      'brainstorm.updated': '{when} 前更新',
+      'brainstorm.turnCount': '最新第 {turn} 轮',
+      'brainstorm.noAnchor': '第 {turn} 轮尚未加载到当前对话中。',
+      'brainstorm.noSummary': '这个功能点还没有摘要。',
+      'brainstorm.related': '关联节点',
+      'brainstorm.locate': '定位到对话',
+      'brainstorm.close': '关闭',
+      'brainstorm.kind.idea': '想法',
+      'brainstorm.kind.decision': '决策',
+      'brainstorm.kind.requirement': '需求',
+      'brainstorm.kind.constraint': '约束',
+      'brainstorm.kind.question': '问题',
+      'brainstorm.kind.out-of-scope': '范围外',
+      'brainstorm.status.open': '待定',
+      'brainstorm.status.decided': '已定',
+      'brainstorm.status.parked': '搁置',
+      'brainstorm.status.rejected': '否决',
+      'brainstorm.priority.now': '现在',
+      'brainstorm.priority.next': '下一步',
+      'brainstorm.priority.later': '以后',
+      'architect.tabLinear': 'Linear',
+      'architect.tabGit': 'Git',
+      'linear.connectHint': 'Architect 侧栏围绕一个 Linear 项目规划。连接个人 API Key 后即可选择或新建项目。',
+      'linear.step1': '打开 Linear → Settings → Security and access → Personal API keys。',
+      'linear.step2': '创建 Key 后粘贴到下方。它保存在 DSH 凭据库，不会写入对话。',
+      'linear.openSettings': '打开 Linear API 设置',
+      'linear.keyHint': '粘贴个人 Linear API Key（lin_api_...）。',
+      'linear.chooseTeam': '选择 Linear 团队',
+      'linear.chooseTeamHint': 'Architect 在该团队中规划和创建 Issue。',
+      'linear.project': 'Linear 项目',
+      'linear.searchProjects': '搜索项目',
+      'linear.noProjects': '此团队暂时没有可见项目。',
+      'linear.use': '选择',
+      'linear.newProject': '新建项目',
+      'linear.projectName': '项目名称',
+      'linear.projectDescription': '项目描述（可选）',
+      'linear.create': '创建项目',
+      'linear.noTeam': '无团队',
+      'linear.locked': '已锁定',
+      'linear.unlocked': '未锁定',
+      'linear.lockedHint': '新建 Issue 与侧栏都锁定在此项目。解锁后可切换。',
+      'linear.unlock': '解锁',
+      'linear.changeProject': '更换项目',
+      'linear.open': '在 Linear 中打开',
+      'linear.issues': 'Issue',
+      'linear.noIssues': '此项目还没有 Issue。',
+      'github.ghReady': 'gh CLI 已连接',
+      'github.ghLoggedOut': '已安装 gh，未登录',
+      'github.ghMissing': '未检测到 gh CLI',
+      'github.recommend': '推荐用 GitHub CLI 登录：它同时配置 git push/pull 和这个侧栏。',
+      'github.step1': '安装一次 GitHub CLI（winget install GitHub.cli）。',
+      'github.step2': '在终端里用浏览器登录。',
+      'github.step3': '回到这里重新检测；git 会复用同一个登录。',
+      'github.detect': '检测登录状态',
+      'github.detecting': '检测中…',
+      'github.installGh': '获取 GitHub CLI',
+      'github.manual': '改用个人访问令牌',
+      'github.manualHint': '仅在无法使用 CLI 时需要。链接已预填仓库权限范围。',
+      'github.createToken': '创建令牌',
+      'github.tokenHint': '粘贴个人访问令牌（ghp_... 或 github_pat_...）。',
+      'github.source.gh': 'GitHub CLI · {account}',
+      'github.source.store': '已保存令牌',
+      'github.source.env': '环境变量',
+      'github.source.git': 'Git 凭据存储',
+      'github.override': '替换或移除凭据',
+      'github.overrideHint': '已保存令牌或环境变量优先于 GitHub CLI。',
+      'github.notFound': '还没有检测到 GitHub 登录。完成 gh auth login 后再检测。',
+      'github.connectedNoRepo': '已登录，但此处没有仓库',
+      'github.noRepoBody': 'GitHub 已连接，但当前工作目录不是 Git 仓库，没有可读取的 origin 远程。',
+      'github.noRemoteBody': '这个仓库没有 origin 远程，无法确定对应的 GitHub 仓库。',
+      'github.notGithubBody': 'origin 远程不是 github.com 地址，无法读取仓库与 PR 信息。',
+      'github.repoReady': '仓库已初始化。',
+      'github.stillWorks': 'Git 标签页仍会显示本地分支与提交。',
+      'git.init': '初始化 Git 仓库',
+      'git.initializing': '正在初始化…',
+      'git.setRemote': '设置 origin',
+      'git.remoteUrl': 'GitHub 仓库地址',
+      'brainstorm.nearTurn': '第 {wanted} 轮尚未加载，已跳到第 {turn} 轮。',
+    }
+
+    /* ---------------------------------------------------------------- */
+    /* Plugin entry                                                      */
+    /* ---------------------------------------------------------------- */
+
+    const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']
+
+    function apply(ctx) {
+      const t = ctx.locale.bind(NS)
+
+      ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'ai-dev-workflow: dictionaries')
+
+      ctx.effect(() => {
+        const style = document.createElement('style')
+        style.dataset.plugin = PANEL_ID
+        style.textContent = CSS + CSS_EXTRA
+        document.head.appendChild(style)
+        return () => style.remove()
+      }, 'ai-dev-workflow: styles')
+
+      const openPanel = () => {
+        try {
+          ctx.sidebarRight.openTab(PANEL_KIND, { revealIfOpened: true })
+        } catch {
+          /* The right sidebar needs a session; the header button is only there with one. */
+        }
+      }
+
+      const prepareRole = (sessionId, role) => postJson('/role/prepare', { sessionId, role })
+      const prepareBuilder = (sessionId, issueId) => postJson('/builder/prepare', { sessionId, issueId })
+      const startRole = async (sessionId, role) => {
+        if (role === 'builder') {
+          ctx.uiWorkspace.startSession(undefined, { agentPreset: 'builder' })
+          return
+        }
+        const prepared = await prepareRole(sessionId, role)
+        if (prepared.sessionId && prepared.sessionId !== sessionId) {
+          ctx.uiWorkspace.openSession(prepared.sessionId)
+        } else if (prepared.create) {
+          ctx.uiWorkspace.startSession(undefined, { agentPreset: role })
+        }
+      }
+      const saveCredential = (provider, token) => postJson('/credentials', { provider, token })
+      const clearCredential = async (provider) => {
+        const response = await fetch(`${API}/credentials?provider=${encodeURIComponent(provider)}`, { method: 'DELETE' })
+        if (!response.ok) {
+          let body = null
+          try {
+            body = await response.json()
+          } catch {
+            body = null
+          }
+          throw new Error(body?.error?.message || `HTTP ${response.status}`)
+        }
+      }
+
+      // Adapters exposed to the components without threading services through
+      // every registration. The functions close over the live services.
+      window.__adwOpenSession = (sessionId) => {
+        try {
+          ctx.uiWorkspace.openSession(sessionId)
+        } catch {
+          /* ignore */
+        }
+      }
+      window.__adwStartSession = (preset) => {
+        try {
+          ctx.uiWorkspace.startSession(undefined, { agentPreset: preset })
+        } catch {
+          /* ignore */
+        }
+      }
+
+      ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
+        name: 'conversation.session.header.actions',
+        id: 'ai-dev-workflow-role',
+        order: 4,
+        locale: NS,
+        inject: () => ({ openPanel, prepareRole, prepareBuilder }),
+      }, RoleBadge))
+
+      ctx.slots.inject('conversation.hero.options', () => ctx.slots.register({
+        name: 'conversation.hero.options',
+        id: 'ai-dev-workflow-launcher',
+        order: 5,
+        locale: NS,
+        inject: () => ({ startRole }),
+      }, HeroLauncher))
+
+      ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+        name: 'conversation.input.dock',
+        id: 'ai-dev-workflow-issue-banner',
+        order: 5,
+        locale: NS,
+        inject: () => ({ openPanel }),
+      }, BuilderBanner))
+
+      ctx.effect(() => ctx.sidebarRightTabs.register({
+        id: PANEL_ID,
+        kind: PANEL_KIND,
+        priority: 'extension',
+        title: () => t('panel.title'),
+        guide: [{
+          id: 'workflow',
+          order: 4,
+          title: () => t('panel.title'),
+          description: () => t('menu.openPanelHint'),
+          icon: WorkflowIcon,
+        }],
+      }), 'ai-dev-workflow: tab type')
+
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab',
+        key: PANEL_ID,
+        locale: NS,
+        inject: () => ({ saveCredential, clearCredential }),
+      }, PanelBody)), 'ai-dev-workflow: panel body')
+
+      ctx.effect(() => ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+        name: 'sidebar.right.pane.tab.title',
+        key: PANEL_ID,
+        locale: NS,
+      }, PanelTitle)), 'ai-dev-workflow: panel title')
+    }
+
+    return { inject, apply }
+  },
+})

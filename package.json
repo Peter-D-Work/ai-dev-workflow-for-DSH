@@ -1,0 +1,46 @@
+{
+  "name": "@local/dsh-ai-dev-workflow",
+  "version": "0.2.0",
+  "private": true,
+  "engines": {
+    "dsh": ">=0.2.0"
+  },
+  "type": "module",
+  "description": "Planner / Architect / Builder / Reviewer workflow for DSH, backed by Linear and Git.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH.git"
+  },
+  "homepage": "https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH#readme",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  }
+}
