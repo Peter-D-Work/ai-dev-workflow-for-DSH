@@ -1,0 +1,39 @@
+# The bundle has no dependencies and no build step, so CI only needs Node and
+# git: `npm test` runs the syntax check plus the two dependency-free smoke
+# suites in scripts/. Both platforms matter because cordis.patch.yml swaps the
+# shell tool (`pwsh` vs `bash`) by process.platform.
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Show toolchain
+        run: |
+          node --version
+          npm --version
+          git --version
+
+      - name: Check syntax and run the smoke suites
+        run: npm test

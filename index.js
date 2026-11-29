@@ -340,8 +340,45 @@ async function saveState(path, state) {
 }
 
 /**
+ * Watch a state tree for its first mutation.
+ *
+ * Read endpoints (`/panel`, `/roles`, `/session`) and mutating ones share this
+ * locked read-modify-write helper, and most calls change nothing. Saving in
+ * that case rewrote the JSON file (temporary file + rename) on every poll and
+ * pushed a new `updatedAt`, so the file could not be used to tell whether
+ * anything had changed. A deep proxy records the first write instead, which
+ * lets `withState` skip the save when the callback only read.
+ */
+function observeStateMutations(target) {
+  const tracker = { dirty: false }
+  const wrappers = new WeakMap()
+  const wrap = (value) => {
+    if (value === null || typeof value !== 'object') return value
+    const known = wrappers.get(value)
+    if (known) return known
+    const proxy = new Proxy(value, {
+      get(source, key, receiver) {
+        const current = Reflect.get(source, key, receiver)
+        return current !== null && typeof current === 'object' ? wrap(current) : current
+      },
+      set(source, key, next) {
+        tracker.dirty = true
+        return Reflect.set(source, key, next)
+      },
+      deleteProperty(source, key) {
+        tracker.dirty = true
+        return Reflect.deleteProperty(source, key)
+      },
+    })
+    wrappers.set(value, proxy)
+    return proxy
+  }
+  return { tracker, view: wrap(target) }
+}
+
+/**
  * Serialize mutations for one workspace so two panel requests cannot
- * overwrite each other's bindings.
+ * overwrite each other's bindings. A callback that only read does not write.
  */
 async function withState(path, fn) {
   if (!path) throw new WorkflowError(400, 'no-workspace', 'This session has no working directory.')
@@ -356,8 +393,9 @@ async function withState(path, fn) {
   await previous
   try {
     const state = await loadState(path)
-    const result = await fn(state)
-    await saveState(path, state)
+    const { tracker, view } = observeStateMutations(state)
+    const result = await fn(view)
+    if (tracker.dirty) await saveState(path, state)
     return result
   } finally {
     release()
@@ -718,19 +756,38 @@ function gitCredentialPassword() {
   })
 }
 
-const githubAuthCache = { at: 0, value: null }
+const githubAuthCache = { at: 0, value: null, filled: false }
+const GITHUB_AUTH_TTL_MS = 60000
 // A token found once through the Git credential helper survives shallow probes;
 // a shallow probe no longer runs the helper at all.
 let rememberedGitCredential = ''
+
+/**
+ * Drop every cached credential answer. Called after a key is saved or removed so
+ * the next read reflects the new credential instead of waiting out its TTL.
+ */
+function forgetCredentialCaches() {
+  githubAuthCache.at = 0
+  githubAuthCache.value = null
+  githubAuthCache.filled = false
+  ghPathCache.at = 0
+  ghPathCache.value = null
+  githubCache.clear()
+  linearCache.clear()
+}
 
 /**
  * Resolve GitHub credentials. Shallow probes (panel polling, status reads)
  * only look at the credential store, environment and the GitHub CLI. Only an
  * explicit user action (`deep`) may ask the Git credential helper, and even
  * then non-interactively.
+ *
+ * A negative answer is cached as well: without that, an install with no token
+ * re-ran `gh auth token` on every panel poll and each such poll blocked for
+ * roughly a second.
  */
 async function detectGithubAuth(deep = false) {
-  if (!deep && githubAuthCache.value && Date.now() - githubAuthCache.at < 30000) return githubAuthCache.value
+  if (!deep && githubAuthCache.filled && Date.now() - githubAuthCache.at < GITHUB_AUTH_TTL_MS) return githubAuthCache.value
   if (deep) {
     // An explicit detection must see a CLI installed since the last probe.
     ghPathCache.value = null
@@ -780,6 +837,7 @@ async function detectGithubAuth(deep = false) {
   }
   githubAuthCache.value = value
   githubAuthCache.at = Date.now()
+  githubAuthCache.filled = true
   return value
 }
 
@@ -806,6 +864,7 @@ async function setSecret(name, value) {
   if (!trimmed) throw new WorkflowError(400, 'empty-credential', 'The key must not be empty.')
   try {
     await ctxRef.credentials.set(name, trimmed)
+    forgetCredentialCaches()
   } catch (error) {
     throw new WorkflowError(500, 'credential-store-failed', `Could not store the key: ${error.message}`)
   }
@@ -814,6 +873,7 @@ async function setSecret(name, value) {
 async function clearSecret(name) {
   try {
     await ctxRef.credentials.unset(name)
+    forgetCredentialCaches()
   } catch (error) {
     throw new WorkflowError(500, 'credential-store-failed', `Could not remove the key: ${error.message}`)
   }
@@ -879,12 +939,16 @@ function mapIssue(node) {
   }
 }
 
-const ISSUE_FIELDS = `
+/**
+ * List queries never read the issue body. Shipping every description in a list
+ * dominated the payload — the previous/next lookup alone pulled 100 full issues
+ * to find two neighbours — so list and detail queries select different fields.
+ */
+const ISSUE_LIST_FIELDS = `
   id
   identifier
   number
   title
-  description
   priority
   priorityLabel
   estimate
@@ -896,6 +960,11 @@ const ISSUE_FIELDS = `
   team { id key name }
   project { id name }
   labels { nodes { name color } }
+`
+
+const ISSUE_FIELDS = `
+  ${ISSUE_LIST_FIELDS}
+  description
 `
 
 async function linearRequest(query, variables = {}) {
@@ -941,7 +1010,7 @@ async function linearTeams() {
 async function linearTeamId(teamKey) {
   const wanted = String(teamKey ?? '').trim()
   if (!wanted) return null
-  const teams = await linearTeams()
+  const teams = await cachedLinear('teams', 60000, () => linearTeams())
   const match = teams.find((team) => team.key.toLowerCase() === wanted.toLowerCase() || team.id === wanted)
   return match ? { id: match.id, key: match.key, name: match.name } : null
 }
@@ -959,7 +1028,7 @@ async function linearIssues(options = {}) {
   if (projectId) filter.project = { id: { eq: projectId } }
   const data = await linearRequest(
     `query Issues($filter: IssueFilter, $first: Int!) {
-      issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { ${ISSUE_FIELDS} } }
+      issues(filter: $filter, first: $first, orderBy: updatedAt) { nodes { ${ISSUE_LIST_FIELDS} } }
     }`,
     { filter, first },
   )
@@ -987,9 +1056,13 @@ async function linearIssueByIdentifier(identifier) {
   return mapIssue(node)
 }
 
+/**
+ * Previous/next neighbours in team number order. The team list is cached so a
+ * polling Builder does not re-fetch a hundred issues just to show two chips.
+ */
 async function linearSequence(teamKey, number) {
   try {
-    const issues = await linearIssues({ teamKey, first: 100 })
+    const issues = await cachedLinear(`sequence:${teamKey}`, 60000, () => linearIssues({ teamKey, first: 100 }))
     const sorted = issues.slice().sort((left, right) => (left.number ?? 0) - (right.number ?? 0))
     const index = sorted.findIndex((issue) => issue.number === number)
     if (index < 0) return { previous: null, next: null }
@@ -1002,11 +1075,33 @@ async function linearSequence(teamKey, number) {
   }
 }
 
-async function linearIssueDetail(identifier) {
-  const issue = await linearIssueByIdentifier(identifier)
+/**
+ * One issue plus its neighbours, cached briefly. The Builder banner polls this
+ * every 15s; without a cache each poll spent three Linear round-trips on data
+ * that had not changed.
+ *
+ * `fresh` bypasses the cache: the model reads the issue through `workflow_issue`
+ * and Reviewer re-reads it before accepting, so those reads must not be served
+ * from a poll-time snapshot.
+ */
+async function linearIssueDetail(identifier, options = {}) {
+  const load = async () => {
+    const issue = await linearIssueByIdentifier(identifier)
+    const parsed = parseIdentifier(identifier)
+    const sequence = parsed ? await linearSequence(parsed.teamKey, parsed.number) : { previous: null, next: null }
+    return { issue, previous: sequence.previous, next: sequence.next }
+  }
+  if (options.fresh) return load()
+  const key = `issue:${String(identifier ?? '').trim().toUpperCase()}`
+  return cachedLinear(key, 30000, load)
+}
+
+/** Forget one issue and its team's neighbour list after a write. */
+function forgetIssueCaches(identifier) {
   const parsed = parseIdentifier(identifier)
-  const sequence = parsed ? await linearSequence(parsed.teamKey, parsed.number) : { previous: null, next: null }
-  return { issue, previous: sequence.previous, next: sequence.next }
+  const key = `issue:${String(identifier ?? '').trim().toUpperCase()}`
+  linearCache.delete(key)
+  if (parsed) linearCache.delete(`sequence:${parsed.teamKey}`)
 }
 
 async function linearWorkflowStates(teamId) {
@@ -1043,7 +1138,9 @@ async function linearCreateIssue(input) {
   const data = await linearRequest(mutation, { input: payload })
   const result = data?.issueCreate
   if (!result?.success || !result.issue) throw new WorkflowError(502, 'linear-create-failed', 'Linear refused to create the issue.')
-  return mapIssue(result.issue)
+  const created = mapIssue(result.issue)
+  forgetIssueCaches(created.identifier)
+  return created
 }
 
 async function linearUpdateIssue(input) {
@@ -1067,7 +1164,9 @@ async function linearUpdateIssue(input) {
   )
   const result = data?.issueUpdate
   if (!result?.success || !result.issue) throw new WorkflowError(502, 'linear-update-failed', 'Linear refused to update the issue.')
-  return mapIssue(result.issue)
+  const updated = mapIssue(result.issue)
+  forgetIssueCaches(updated.identifier ?? input.identifier)
+  return updated
 }
 
 /* ------------------------------------------------------------------ */
@@ -1238,7 +1337,34 @@ async function setOriginRemote(cwd, url) {
   return value
 }
 
-async function gitInfo(workspace) {
+const gitInfoCache = new Map()
+const GIT_INFO_TTL_MS = 12000
+
+/** Drop cached checkout facts after this plugin changes the repository. */
+function forgetGitInfo() {
+  gitInfoCache.clear()
+}
+
+/**
+ * Cached front door for the checkout facts. One refresh costs seven git
+ * processes, and the Architect panel asks for them on every poll, so a short
+ * cache serves concurrent readers (panel, toolbar refresh, tools) from one run.
+ * The ASCII `graph` is only produced when asked for; the panel draws its own
+ * graph from `commits`.
+ */
+async function gitInfo(workspace, options = {}) {
+  const wantGraph = options.graph === true
+  const key = workspace ? normalizePath(workspace) : ''
+  if (!wantGraph) {
+    const hit = gitInfoCache.get(key)
+    if (hit && Date.now() - hit.at < GIT_INFO_TTL_MS) return hit.value
+  }
+  const value = await computeGitInfo(workspace, wantGraph)
+  if (!wantGraph) gitInfoCache.set(key, { at: Date.now(), value })
+  return value
+}
+
+async function computeGitInfo(workspace, wantGraph) {
   if (!workspace) return { isRepo: false, reason: 'This session has no working directory.' }
   let root
   try {
@@ -1268,7 +1394,7 @@ async function gitInfo(workspace) {
       '',
     ),
     safe(['log', '--all', '--topo-order', '-n', '80', '--date=short', '--pretty=format:%H%x09%h%x09%P%x09%ad%x09%an%x09%d%x09%s'], ''),
-    safe(['log', '--all', '--graph', '-n', '60', '--date=short', '--pretty=format:%h %ad %d %s'], ''),
+    wantGraph ? safe(['log', '--all', '--graph', '-n', '60', '--date=short', '--pretty=format:%h %ad %d %s'], '') : '',
   ])
   const statusLines = statusText.split(/\r?\n/).filter(Boolean)
   const header = statusLines[0] ?? ''
@@ -1729,7 +1855,7 @@ function registerWorkflowTools(ctx) {
       },
       required: ['identifier'],
       async run(args) {
-        const detail = await linearIssueDetail(args.identifier)
+        const detail = await linearIssueDetail(args.identifier, { fresh: true })
         return pretty(detail)
       },
     }),
@@ -1775,7 +1901,7 @@ function registerWorkflowTools(ctx) {
       async run(_args, exec) {
         requireRole(exec, ['architect', 'builder', 'reviewer', 'viewer'], 'workflow_git_tree')
         const workspace = callingWorkspace(exec)
-        return pretty(await gitInfo(workspace))
+        return pretty(await gitInfo(workspace, { graph: true }))
       },
     }),
     toolDefinition({
@@ -2159,6 +2285,7 @@ async function handleApi(ctx, req, res) {
       if (!info?.workspace) throw new WorkflowError(400, 'no-workspace', 'This session has no working directory.')
       const result = await initRepository(info.cwd || info.workspace)
       githubCache.clear()
+      forgetGitInfo()
       sendJson(res, 200, { ok: true, root: result.root })
       return
     }
@@ -2168,6 +2295,7 @@ async function handleApi(ctx, req, res) {
       if (!info?.workspace) throw new WorkflowError(400, 'no-workspace', 'This session has no working directory.')
       const url = await setOriginRemote(info.cwd || info.workspace, body.url)
       githubCache.clear()
+      forgetGitInfo()
       sendJson(res, 200, { ok: true, url })
       return
     }

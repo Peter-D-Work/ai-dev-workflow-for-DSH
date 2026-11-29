@@ -293,9 +293,42 @@ plugin_manager action=list_plugins
 The five `preset-workflow-*` rows and the `ai-dev-workflow` row should be
 `active`.
 
+## Development
+
+No build step, no dependencies. Two dependency-free smoke suites live in
+`scripts/`:
+
+```powershell
+npm test            # syntax check + both suites
+npm run test:host   # Host HTTP API, state persistence, caches, tool contracts
+npm run test:client # slot registration, shared polling, panel rendering
+```
+
+`test:host` boots `index.js` with a stub DSH context, a stubbed Linear/GitHub
+HTTP layer and a throwaway `DSH_HOME`, then drives the real `/workflow/api`
+handler — so it can assert that reads do not rewrite state, that every write
+reaches the disk, that the caches hit and expire, and that the `workflow_*` tools
+keep their contracts. `test:client` evaluates `client.js` inside a `vm` with a
+minimal hook runtime standing in for React, plus fake window/document/fetch, so
+component behaviour (shared polling, a hidden tab, failure states, rendered
+errors) is asserted without a browser.
+
+Both suites derive the bundle root from the script location, need nothing but
+Node 18+, never touch the installed profile or real `.dsh` state, and print
+`N/M checks passed` before exiting non-zero on failure.
+
 ## Known limitations
 
-- Linear and GitHub are polled from the side panel; there are no webhooks.
+- Linear and GitHub are polled from the side panel; there are no webhooks. One
+  session's widgets share a single request per endpoint, a hidden browser tab
+  polls nothing, and only Builder sessions poll the issue panel — a plain
+  conversation polls the cheap session read only.
+- Reads are cached briefly so polling does not hammer the APIs: one issue detail
+  for 30s, a team's neighbour list and team list for 60s, checkout facts for 12s,
+  and credential probes for 60s. `workflow_issue`, `workflow_git_tree` and
+  `workflow_review_context` bypass these caches, so what the model reads is
+  current; the panel may lag those windows. Saving or removing a key drops the
+  credential caches, and a Linear write drops that issue's cache.
 - GitHub credentials resolve in this order: saved credential, `GITHUB_TOKEN`,
   `gh auth token`, git credential helper. The panel shows which source is in
   use.

@@ -1,0 +1,429 @@
+/**
+ * Host smoke test. No dependencies: it drives index.js through the same HTTP
+ * handler the plugin registers, with a stub ctx, a stub Linear/GitHub HTTP layer
+ * and a throwaway DSH_HOME.
+ *
+ * Run: npm test  (or node scripts/test-host.mjs)
+ */
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+// The bundle root is this script's parent directory, so the suite runs from any
+// checkout instead of one hard-coded path.
+const REPO = fileURLToPath(new URL('..', import.meta.url)).replace(/[\\/]+$/, '')
+const HOME = await mkdtemp(join(tmpdir(), 'adw-smoke-'))
+process.env.DSH_HOME = HOME
+// Keep git reachable, but remove the GitHub CLI from PATH: the probe must fail
+// fast and must be cached.
+process.env.PATH = String(process.env.PATH ?? '')
+  .split(delimiter)
+  .filter((entry) => entry && !/GitHub CLI/i.test(entry))
+  .join(delimiter)
+process.env.ProgramFiles = 'C:\\__no_gh__'
+process.env['ProgramFiles(x86)'] = 'C:\\__no_gh32__'
+process.env.LOCALAPPDATA = 'C:\\__no_gh_local__'
+delete process.env.GITHUB_TOKEN
+
+/* ---------------------------------------------------------------- */
+/* Stub Linear / GitHub HTTP                                         */
+/* ---------------------------------------------------------------- */
+
+const httpLog = []
+const credentials = {}
+
+function linearNode(number, overrides = {}) {
+  return {
+    id: `issue-${number}`,
+    identifier: `PD-${number}`,
+    number,
+    title: `Issue ${number}`,
+    description: `# Issue ${number}\n\n- [x] done thing\n- [ ] pending thing\n\n## Acceptance Criteria\n- works`,
+    priority: 2,
+    priorityLabel: 'High',
+    estimate: 3,
+    url: `https://linear.app/x/issue/PD-${number}`,
+    createdAt: '2026-11-01T00:00:00.000Z',
+    updatedAt: '2026-11-02T00:00:00.000Z',
+    state: { name: 'Todo', type: 'unstarted', color: '#abc' },
+    assignee: { name: 'peter', displayName: 'Peter' },
+    team: { id: 'team-1', key: 'PD', name: 'Personal' },
+    project: { id: 'proj-1', name: 'Project One' },
+    labels: { nodes: [{ name: 'bundle', color: '#123' }] },
+    ...overrides,
+  }
+}
+
+function jsonResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return payload
+    },
+    async text() {
+      return JSON.stringify(payload)
+    },
+  }
+}
+
+globalThis.fetch = async (url, init) => {
+  const text = String(url)
+  const body = init && init.body ? String(init.body) : ''
+  httpLog.push({ url: text, body })
+  if (text.includes('api.linear.app')) {
+    const query = (() => {
+      try {
+        return JSON.parse(body).query ?? ''
+      } catch {
+        return ''
+      }
+    })()
+    if (query.includes('teams(first: 50)')) return jsonResponse({ data: { teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] } } })
+    if (query.includes('viewer {')) return jsonResponse({ data: { viewer: { id: 'u1', name: 'Peter', email: 'p@x' } } })
+    if (query.includes('projects(first:') || query.includes('Projects')) {
+      return jsonResponse({ data: { projects: { nodes: [{ id: 'proj-1', name: 'Project One', progress: 0.5, state: 'planned', targetDate: null, url: 'https://linear.app/p', teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] } }] } } })
+    }
+    if (query.includes('ProjectDetail') || query.includes('project(id:')) {
+      return jsonResponse({ data: { project: { id: 'proj-1', name: 'Project One', description: 'd', progress: 0.5, state: 'planned', targetDate: null, url: 'https://linear.app/p', teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] }, projectMilestones: { nodes: [] } } } })
+    }
+    if (query.includes('IssueByNumber')) {
+      const nodes = [linearNode(136), linearNode(137), linearNode(138)]
+      return jsonResponse({ data: { issues: { nodes: nodes.filter((node) => node.number === 137) } } })
+    }
+    if (query.includes('query Issues')) {
+      // Honour the selection set: a list query no longer asks for the body.
+      const nodes = [linearNode(136), linearNode(137), linearNode(138)].map((node) => {
+        if (query.includes('description')) return node
+        const { description, ...rest } = node
+        return rest
+      })
+      return jsonResponse({ data: { issues: { nodes } } })
+    }
+    return jsonResponse({ data: {} })
+  }
+  return jsonResponse({ message: 'not found' }, 404)
+}
+
+/* ---------------------------------------------------------------- */
+/* Stub ctx                                                          */
+/* ---------------------------------------------------------------- */
+
+const workspace = { id: 'w1', path: REPO, sessionIds: ['s-arch', 's-bld', 's-std', 's-plan'] }
+const sessions = new Map([
+  ['s-arch', { id: 's-arch', header: { cwd: REPO, title: 'Architect' }, preset: 'architect' }],
+  ['s-bld', { id: 's-bld', header: { cwd: REPO, title: 'Builder' }, preset: 'builder' }],
+  ['s-std', { id: 's-std', header: { cwd: REPO, title: 'Standard' }, preset: 'standard' }],
+  ['s-plan', { id: 's-plan', header: { cwd: REPO, title: 'Planner' }, preset: 'planner' }],
+])
+
+let handler = null
+const tools = new Map()
+
+const ctx = {
+  effect(fn) {
+    const dispose = fn()
+    return typeof dispose === 'function' ? dispose : () => {}
+  },
+  webServer: {
+    register(entry) {
+      handler = entry.handler
+      return () => {}
+    },
+  },
+  tools: {
+    register(tool) {
+      tools.set(tool.name, tool)
+      return () => {}
+    },
+  },
+  credentials: {
+    async resolve(name) {
+      const value = credentials[name]
+      return value ? { value, source: 'store' } : null
+    },
+    async describe(name) {
+      const value = credentials[name]
+      return value
+        ? { configured: true, source: 'store', writable: true }
+        : { configured: false, source: null, writable: true }
+    },
+    async set(name, value) {
+      credentials[name] = value
+    },
+    async unset(name) {
+      delete credentials[name]
+    },
+  },
+  agentPresets: {
+    presetForSession(session) {
+      return session.preset
+    },
+  },
+  workingDirectory: {
+    get(session) {
+      return session.header?.cwd ?? null
+    },
+  },
+  workspaceRegistry: {
+    list() {
+      return [workspace]
+    },
+  },
+  agents: {
+    list() {
+      return [...sessions.values()].map((session) => ({ session }))
+    },
+    get(id) {
+      const session = sessions.get(String(id))
+      return session ? { session } : null
+    },
+    turnBoundaryOf() {
+      return { lastTurn: 3 }
+    },
+  },
+  logger: { info() {} },
+}
+
+const mod = await import(pathToFileURL(join(REPO, 'index.js')).href)
+mod.apply(ctx)
+
+/* ---------------------------------------------------------------- */
+/* HTTP helpers                                                      */
+/* ---------------------------------------------------------------- */
+
+function call(path, { method = 'GET', body } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : JSON.stringify(body)
+    const req = {
+      method,
+      url: `/workflow/api${path}`,
+      async *[Symbol.asyncIterator]() {
+        if (payload) yield Buffer.from(payload)
+      },
+    }
+    const chunks = []
+    const res = {
+      statusCode: 200,
+      headers: {},
+      setHeader(key, value) {
+        this.headers[key] = value
+      },
+      end(value) {
+        if (value) chunks.push(Buffer.from(value))
+        const text = Buffer.concat(chunks).toString('utf8')
+        let json = null
+        try {
+          json = text ? JSON.parse(text) : null
+        } catch {
+          json = null
+        }
+        resolve({ status: this.statusCode, json, text })
+      },
+    }
+    Promise.resolve(handler(req, res)).catch(reject)
+  })
+}
+
+const results = []
+function check(name, condition, detail = '') {
+  results.push({ name, ok: Boolean(condition), detail })
+  console.log(`${condition ? 'PASS' : 'FAIL'}  ${name}${detail && !condition ? `  -> ${detail}` : ''}`)
+}
+
+const stateDir = join(HOME, 'ai-dev-workflow', 'workspaces')
+
+async function stateSnapshot() {
+  const { readdir } = await import('node:fs/promises')
+  let names = []
+  try {
+    names = await readdir(stateDir)
+  } catch {
+    return { files: [], text: '' }
+  }
+  const parts = []
+  for (const name of names.sort()) {
+    const file = join(stateDir, name)
+    const info = await stat(file)
+    parts.push(`${name}:${info.mtimeMs}:${await readFile(file, 'utf8')}`)
+  }
+  return { files: names, text: parts.join('|') }
+}
+
+/* ---------------------------------------------------------------- */
+/* P0-1  a read must not rewrite the state file                      */
+/* ---------------------------------------------------------------- */
+
+const bind1 = await call('/roles?sessionId=s-std')
+check('GET /roles binds the canonical architect', bind1.json?.architect === 's-arch', JSON.stringify(bind1.json))
+const afterBind = await stateSnapshot()
+check('first /roles creates the state file', afterBind.files.length === 1, JSON.stringify(afterBind.files))
+
+await new Promise((resolve) => setTimeout(resolve, 15))
+const readOnly1 = await call('/roles?sessionId=s-std')
+await new Promise((resolve) => setTimeout(resolve, 15))
+const readOnly2 = await call('/panel?sessionId=s-std')
+const readOnly3 = await call('/session?sessionId=s-std')
+const afterReads = await stateSnapshot()
+check('GET /roles + /panel + /session do not rewrite state', afterReads.text === afterBind.text, 'state changed on a read-only request')
+check('read endpoints still answer', readOnly1.json?.architect === 's-arch' && readOnly3.json?.role === null)
+
+/* ---------------------------------------------------------------- */
+/* P0-2  a negative GitHub probe is cached                           */
+/* ---------------------------------------------------------------- */
+
+const statusA = (await call('/panel?sessionId=s-std')).json?.providers?.github
+check('GitHub reports not configured without a token or gh', statusA && statusA.configured === false, JSON.stringify(statusA))
+// Change the credential behind the cache's back: a cached negative answer must
+// still win until its TTL expires.
+credentials.GITHUB_TOKEN = 'ghp_injected'
+const statusB = (await call('/panel?sessionId=s-std')).json?.providers?.github
+check('negative GitHub answer is cached', statusB && statusB.configured === false, JSON.stringify(statusB))
+
+/* ---------------------------------------------------------------- */
+/* Linear binding: P0-4 detail cache, P0-5 list/detail fields         */
+/* ---------------------------------------------------------------- */
+
+credentials.LINEAR_API_KEY = 'lin_api_smoke'
+const bindBuilder = await call('/builder/bind', { method: 'POST', body: { sessionId: 's-bld', issueId: 'PD-137' } })
+check('POST /builder/bind records the binding', bindBuilder.json?.ok === true, JSON.stringify(bindBuilder.json))
+
+const before = httpLog.length
+const panel1 = await call('/panel?sessionId=s-bld')
+const afterFirst = httpLog.length
+const panel2 = await call('/panel?sessionId=s-bld')
+const afterSecond = httpLog.length
+
+check('builder panel returns the bound issue', panel1.json?.issue?.identifier === 'PD-137', JSON.stringify(panel1.json?.issue?.identifier))
+check('first builder panel queries Linear', afterFirst - before === 3, `linear calls: ${afterFirst - before}`)
+check('second builder panel is served from cache', afterSecond === afterFirst, `extra calls: ${afterSecond - afterFirst}`)
+check('builder panel keeps acceptance criteria', typeof panel1.json?.issue?.description === 'string' && panel1.json.issue.description.includes('Acceptance Criteria'))
+
+const detailQueries = httpLog.slice(before, afterFirst).map((entry) => {
+  try {
+    return JSON.parse(entry.body).query
+  } catch {
+    return ''
+  }
+})
+const byNumber = detailQueries.find((query) => query.includes('IssueByNumber')) ?? ''
+const listQuery = detailQueries.find((query) => query.includes('query Issues')) ?? ''
+check('detail query selects the description', byNumber.includes('description'))
+check('list query omits the description', listQuery.length > 0 && !listQuery.includes('description'), listQuery.slice(0, 120))
+
+const neighbor = panel1.json?.previous ?? panel1.json?.next
+check('neighbours survive the lighter list query', Boolean(neighbor && neighbor.identifier && neighbor.title), JSON.stringify(panel1.json?.previous))
+check('neighbour has no description payload', neighbor ? neighbor.description === '' : false, JSON.stringify(neighbor?.description))
+
+/* ---------------------------------------------------------------- */
+/* Architect panel: git facts + Linear overview                      */
+/* ---------------------------------------------------------------- */
+
+const archCallsBefore = httpLog.length
+const arch = await call('/panel?sessionId=s-arch')
+if (!arch.json?.git) console.log('DEBUG architect panel:', arch.status, arch.text.slice(0, 400))
+const archCallsAfterFirst = httpLog.length
+check('architect panel returns git facts', arch.json?.git?.isRepo === true && typeof arch.json?.git?.branch === 'string', JSON.stringify(arch.json?.git))
+check('architect panel omits the ASCII graph', arch.json?.git?.graph === '', JSON.stringify(arch.json?.git?.graph?.slice(0, 40)))
+check('architect panel returns the Linear overview', arch.json?.linear?.configured === true, JSON.stringify(arch.json?.linear?.error))
+check('architect panel returns projects', Array.isArray(arch.json?.linear?.projects) && arch.json.linear.projects.length > 0)
+const archSecond = await call('/panel?sessionId=s-arch')
+check('architect panel second poll adds no Linear calls', httpLog.length === archCallsAfterFirst, `extra: ${httpLog.length - archCallsAfterFirst} (first poll added ${archCallsAfterFirst - archCallsBefore})`)
+check('architect project survives the cache', archSecond.json?.linear?.project?.id === arch.json?.linear?.project?.id)
+
+/* ---------------------------------------------------------------- */
+/* Credential writes drop cached answers                             */
+/* ---------------------------------------------------------------- */
+
+const beforeToken = (await call('/settings?sessionId=s-std')).json?.credentials?.github
+await call('/credentials', { method: 'POST', body: { provider: 'github', token: 'ghp_realtoken' } })
+const afterToken = (await call('/settings?sessionId=s-std')).json?.credentials?.github
+check('saving a GitHub token is visible immediately', afterToken?.configured === true && afterToken.source === 'store', `${JSON.stringify(beforeToken)} -> ${JSON.stringify(afterToken)}`)
+
+/* ---------------------------------------------------------------- */
+/* Every mutating path must still reach the disk                     */
+/* ---------------------------------------------------------------- */
+
+async function stateText() {
+  return (await stateSnapshot()).text
+}
+
+const settingsWrite = await call('/settings', { method: 'POST', body: { sessionId: 's-std', linearTeamKey: 'PD' } })
+check('POST /settings answers with the saved settings', settingsWrite.json?.settings?.linearTeamKey === 'PD', JSON.stringify(settingsWrite.json))
+check('POST /settings persists', (await stateText()).includes('"linearTeamKey": "PD"'))
+
+await call('/builder/prepare', { method: 'POST', body: { sessionId: 's-std', issueId: 'PD-140' } })
+check('POST /builder/prepare persists the pending handoff', (await stateText()).includes('PD-140'))
+
+const projectWrite = await call('/linear/project', { method: 'POST', body: { sessionId: 's-std', projectId: 'proj-1' } })
+const afterProject = await stateText()
+check('POST /linear/project locks the project', projectWrite.json?.settings?.linearProjectLocked === true, JSON.stringify(projectWrite.json?.error ?? projectWrite.json?.settings))
+check('project lock persists', afterProject.includes('"linearProjectLocked": true') && afterProject.includes('proj-1'))
+
+const brainstorm = tools.get('workflow_brainstorm')
+const plannerExec = { agent: { session: sessions.get('s-plan') } }
+await brainstorm.execute({ nodes: [{ label: 'Smoke node', summary: 'one', kind: 'idea', status: 'open' }, { label: 'Second node', summary: 'two', kind: 'question', status: 'open' }], edges: [{ from: 'Smoke node', to: 'Second node', kind: 'relates' }] }, plannerExec)
+const afterUpsert = await stateText()
+check('workflow_brainstorm persists nodes and edges', afterUpsert.includes('Smoke node') && afterUpsert.includes('"kind": "relates"'), afterUpsert.slice(0, 200))
+
+await brainstorm.execute({ op: 'drop', ids: ['Second node'] }, plannerExec)
+const afterDrop = await stateText()
+check('workflow_brainstorm persists a drop', afterDrop.includes('Smoke node') && !afterDrop.includes('Second node'))
+
+const brainstormRead = await call('/brainstorm?sessionId=s-plan')
+check('GET /brainstorm returns the map', brainstormRead.json?.nodes?.length === 1, JSON.stringify(brainstormRead.json?.nodes?.length))
+
+/* ---------------------------------------------------------------- */
+/* Concurrency: parallel reads must not deadlock or interleave badly  */
+/* ---------------------------------------------------------------- */
+
+const parallel = await Promise.all([
+  call('/panel?sessionId=s-arch'),
+  call('/panel?sessionId=s-bld'),
+  call('/panel?sessionId=s-std'),
+  call('/brainstorm?sessionId=s-plan'),
+  call('/roles?sessionId=s-std'),
+])
+check('parallel reads all succeed', parallel.every((response) => response.status === 200), parallel.map((response) => response.status).join(','))
+
+/* ---------------------------------------------------------------- */
+/* Tools still register and run                                      */
+/* ---------------------------------------------------------------- */
+
+check('workflow tools are registered', ['workflow_status', 'workflow_issue', 'workflow_git_tree'].every((name) => tools.has(name)), [...tools.keys()].join(','))
+const gitTree = await tools.get('workflow_git_tree').execute({}, { agent: { session: sessions.get('s-arch') } })
+const gitTreeValue = JSON.parse(gitTree)
+check('workflow_git_tree still returns the ASCII graph', typeof gitTreeValue.graph === 'string' && gitTreeValue.graph.length > 0, typeof gitTreeValue.graph === 'string' ? gitTreeValue.graph.slice(0, 40) : 'missing graph')
+
+const statusTool = await tools.get('workflow_status').execute({}, { agent: { session: sessions.get('s-arch') } })
+check('workflow_status reports the role', JSON.parse(statusTool).role === 'architect')
+
+const issueReads = () => httpLog.filter((entry) => {
+  try {
+    return JSON.parse(entry.body).query.includes('IssueByNumber')
+  } catch {
+    return false
+  }
+}).length
+const issueReadsBefore = issueReads()
+const issueTool = await tools.get('workflow_issue').execute({ identifier: 'PD-137' }, { agent: { session: sessions.get('s-bld') } })
+check('workflow_issue still returns the issue body', JSON.parse(issueTool).issue?.description?.includes('Acceptance Criteria'))
+check('workflow_issue re-reads the issue instead of serving the poll cache', issueReads() === issueReadsBefore + 1, `${issueReads() - issueReadsBefore} issue reads`)
+
+/* ---------------------------------------------------------------- */
+/* Invalid input stays a clean error                                 */
+/* ---------------------------------------------------------------- */
+
+const badIssue = await call('/builder/bind', { method: 'POST', body: { sessionId: 's-std', issueId: 'nope' } })
+check('bad issue identifier is rejected', badIssue.status === 400 && badIssue.json?.error?.code === 'invalid-identifier', JSON.stringify(badIssue.json))
+const noSession = await call('/panel?sessionId=missing')
+check('unknown session degrades instead of throwing', noSession.status === 200 && noSession.json?.kind === 'none', JSON.stringify(noSession.json))
+
+/* ---------------------------------------------------------------- */
+
+const failed = results.filter((entry) => !entry.ok)
+console.log(`\n${results.length - failed.length}/${results.length} checks passed`)
+console.log(`http calls: ${httpLog.length}, state files: ${(await stateSnapshot()).files.length}`)
+await rm(HOME, { recursive: true, force: true })
+process.exit(failed.length === 0 ? 0 : 1)

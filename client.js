@@ -340,39 +340,115 @@ window.__ModuleLoader__.load({
       return requestJson(path, { method: 'POST', body: JSON.stringify(body ?? {}) })
     }
 
-    function usePolling(path, intervalMs) {
-      const [state, setState] = React.useState({ loading: true, data: null, error: null, updatedAt: 0 })
-      const generation = React.useRef(0)
-      const load = React.useCallback(async () => {
-        const id = ++generation.current
-        try {
-          const data = await getJson(path)
-          if (id !== generation.current) return
-          setState({ loading: false, data, error: null, updatedAt: Date.now() })
-        } catch (error) {
-          if (id !== generation.current) return
-          setState((current) => ({ loading: false, data: current.data, error: error.message, updatedAt: current.updatedAt }))
+    /**
+     * Shared polling.
+     *
+     * The role badge, the panel title, the panel body and the Builder banner all
+     * read the same two endpoints. Giving each its own timer meant four timers
+     * per conversation, several requests every 15s, and — because the banner
+     * lives in the composer dock of every session — a `/panel` request in
+     * sessions that have no workflow role at all.
+     *
+     * Mounts that name the same key now share one request and one timer, a
+     * hidden tab does no work, and a disabled poller stays quiet until enabled.
+     */
+    const pollers = new Map()
+
+    function pollerEntry(key, path) {
+      let entry = pollers.get(key)
+      if (!entry || entry.path !== path) {
+        entry = {
+          key,
+          path,
+          state: { loading: true, data: null, error: null, updatedAt: 0 },
+          listeners: new Set(),
+          intervals: new Map(),
+          timer: null,
+          intervalMs: 0,
+          onVisible: null,
+          generation: 0,
         }
-      }, [path])
+        pollers.set(key, entry)
+      }
+      return entry
+    }
+
+    function pollPublish(entry) {
+      for (const listener of [...entry.listeners]) listener()
+    }
+
+    async function pollLoad(entry) {
+      const generation = ++entry.generation
+      try {
+        const data = await getJson(entry.path)
+        if (generation !== entry.generation) return
+        entry.state = { loading: false, data, error: null, updatedAt: Date.now() }
+      } catch (error) {
+        if (generation !== entry.generation) return
+        const current = entry.state
+        entry.state = { loading: false, data: current.data, error: error.message, updatedAt: current.updatedAt }
+      }
+      pollPublish(entry)
+    }
+
+    function pollStop(entry) {
+      if (entry.timer) window.clearInterval(entry.timer)
+      entry.timer = null
+      entry.intervalMs = 0
+      if (entry.onVisible) document.removeEventListener('visibilitychange', entry.onVisible)
+      entry.onVisible = null
+    }
+
+    function pollSchedule(entry) {
+      const wanted = [...entry.intervals.values()]
+      const interval = wanted.length > 0 ? Math.min(...wanted) : 0
+      if (interval <= 0) {
+        pollStop(entry)
+        return
+      }
+      if (entry.timer && entry.intervalMs === interval) return
+      if (entry.timer) window.clearInterval(entry.timer)
+      entry.intervalMs = interval
+      entry.timer = window.setInterval(() => {
+        if (document.visibilityState === 'hidden') return
+        void pollLoad(entry)
+      }, interval)
+      if (!entry.onVisible) {
+        entry.onVisible = () => {
+          if (document.visibilityState === 'visible') void pollLoad(entry)
+        }
+        document.addEventListener('visibilitychange', entry.onVisible)
+      }
+    }
+
+    function usePolling(path, intervalMs, options) {
+      const enabled = !options || options.enabled !== false
+      const key = (options && options.key) || path
+      const interval = intervalMs ?? 20000
+      const [, bump] = React.useReducer((value) => value + 1, 0)
+      const entry = enabled ? pollerEntry(key, path) : null
+
       React.useEffect(() => {
-        let alive = true
-        const tick = () => {
-          if (!alive) return
-          void load()
-        }
-        tick()
-        const timer = window.setInterval(tick, intervalMs)
-        const onVisible = () => {
-          if (document.visibilityState === 'visible') tick()
-        }
-        document.addEventListener('visibilitychange', onVisible)
+        if (!entry) return undefined
+        const listener = () => bump()
+        entry.listeners.add(listener)
+        entry.intervals.set(listener, interval)
+        if (entry.listeners.size === 1) void pollLoad(entry)
+        pollSchedule(entry)
         return () => {
-          alive = false
-          window.clearInterval(timer)
-          document.removeEventListener('visibilitychange', onVisible)
+          entry.listeners.delete(listener)
+          entry.intervals.delete(listener)
+          if (entry.listeners.size === 0) pollStop(entry)
+          else pollSchedule(entry)
         }
-      }, [load, intervalMs])
-      return [state, load]
+      }, [entry, interval])
+
+      const reload = React.useCallback(async () => {
+        if (entry) await pollLoad(entry)
+      }, [entry])
+
+      const state = entry ? entry.state : { loading: false, data: null, error: null, updatedAt: 0 }
+      return [state, reload]
     }
 
     function shortRelative(iso) {
@@ -553,7 +629,7 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------- */
 
     function RoleBadge({ sessionId, t, openPanel, openRole, startBuilder, prepareRole, prepareBuilder }) {
-      const [state, refresh] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId)}`, 30000)
+      const [state, refresh] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId)}`, 30000, { key: `session:${sessionId}` })
       const [open, setOpen] = React.useState(false)
       const [position, setPosition] = React.useState(null)
       const [busy, setBusy] = React.useState(null)
@@ -926,9 +1002,9 @@ window.__ModuleLoader__.load({
         try {
           await onSave(provider, value.trim())
           setValue('')
-          setNotice(t('credentials.saved'))
+          setNotice({ kind: 'ok', text: t('credentials.saved') })
         } catch (error) {
-          setNotice(error.message)
+          setNotice({ kind: 'error', text: error.message })
         } finally {
           setBusy(false)
         }
@@ -938,9 +1014,9 @@ window.__ModuleLoader__.load({
         setNotice(null)
         try {
           await onClear(provider)
-          setNotice(t('credentials.removed'))
+          setNotice({ kind: 'ok', text: t('credentials.removed') })
         } catch (error) {
-          setNotice(error.message)
+          setNotice({ kind: 'error', text: error.message })
         } finally {
           setBusy(false)
         }
@@ -968,7 +1044,7 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', className: 'adw-btn adw-btn-primary', disabled: busy || !value.trim(), onClick: () => void save() }, t('credentials.save')),
           configured ? h('button', { type: 'button', className: 'adw-btn', disabled: busy, onClick: () => void clear() }, t('credentials.remove')) : null,
         ),
-        notice ? h('div', { className: notice.startsWith('Saved') || notice.startsWith('已') ? 'adw-hint adw-ok' : 'adw-error' }, notice) : null,
+        notice ? h('div', { className: notice.kind === 'ok' ? 'adw-hint adw-ok' : 'adw-error' }, notice.text) : null,
       )
     }
 
@@ -977,7 +1053,7 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------- */
 
     function PanelBody({ sessionId, t, saveCredential, clearCredential }) {
-      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 20000)
+      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 20000, { key: `panel:${sessionId}` })
       const [busy, setBusy] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const data = state.data
@@ -1067,6 +1143,12 @@ window.__ModuleLoader__.load({
           }, h(Refresh)),
         ),
         h('div', { className: 'adw-panel-body' },
+          state.error && data
+            ? h('div', { className: 'adw-card adw-error', style: { display: 'flex', gap: 8, alignItems: 'flex-start', justifyContent: 'space-between' } },
+              h('span', null, `${t('common.refreshFailed')}: ${state.error}`),
+              h('button', { type: 'button', className: 'adw-btn adw-icon-btn', title: t('common.retry'), onClick: () => void reload() }, h(Refresh)),
+            )
+            : null,
           notice ? h('div', { className: 'adw-card adw-error' }, notice) : null,
           role === 'planner' ? h(BrainstormPanel, { sessionId, data, t }) : null,
           role === 'architect' ? h(ArchitectPanel, { sessionId, data, t, busy, saveSettings, saveCred, clearCred, reload }) : null,
@@ -1075,6 +1157,7 @@ window.__ModuleLoader__.load({
           role === 'viewer' ? h('div', { className: 'adw-empty' }, t('panel.viewer')) : null,
           h('div', { className: 'adw-footer' },
             `${t('common.updated')} ${state.updatedAt ? shortRelative(new Date(state.updatedAt).toISOString()) : '—'}`,
+            state.error && data ? h('span', { className: 'adw-warn' }, ` · ${t('common.stale')}`) : null,
           ),
         ),
       )
@@ -2022,9 +2105,16 @@ window.__ModuleLoader__.load({
       }
 
       const accountLabel = linear.account?.name || linear.account?.email || null
+      // The Host reports a failed Linear read as `linear.error`; without this
+      // card an expired key or a rejected GraphQL call just left the project
+      // area empty with no explanation.
+      const hostError = linear.error
+        ? h('div', { className: 'adw-card adw-error' }, `${t('linear.readFailed')}: ${linear.error}`)
+        : null
 
       if (!linear.configured) {
         return h(React.Fragment, null,
+          hostError,
           h('div', { className: 'adw-auth' },
             h('div', { className: 'adw-auth-head' }, h(LinearMark, { size: 13 }), 'Linear'),
             h('div', { className: 'adw-hint' }, t('linear.connectHint')),
@@ -2053,6 +2143,7 @@ window.__ModuleLoader__.load({
 
       if (linear.needsTeam || !linear.teamKey) {
         return h(React.Fragment, null,
+          hostError,
           error ? h('div', { className: 'adw-card adw-error' }, error) : null,
           h('div', { className: 'adw-card' },
             h('div', { className: 'adw-card-title' },
@@ -2091,6 +2182,7 @@ window.__ModuleLoader__.load({
 
       if (!project) {
         return h(React.Fragment, null,
+          hostError,
           error ? h('div', { className: 'adw-card adw-error' }, error) : null,
           h('div', { className: 'adw-card-title', style: { marginBottom: 6 } },
             t('linear.project'),
@@ -2109,6 +2201,7 @@ window.__ModuleLoader__.load({
       }
 
       return h(React.Fragment, null,
+        hostError,
         error ? h('div', { className: 'adw-card adw-error' }, error) : null,
         h(ProjectCard, { project, locked: Boolean(linear.projectLocked), t }),
         h('button', {
@@ -2922,7 +3015,7 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------- */
 
     function PanelTitle({ sessionId, t }) {
-      const [state] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId ?? '')}`, 30000)
+      const [state] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId ?? '')}`, 30000, { key: `session:${sessionId ?? ''}` })
       const role = state.data?.role
       const label = role === 'planner'
         ? t('panel.brainstorm')
@@ -2944,7 +3037,15 @@ window.__ModuleLoader__.load({
     /* ---------------------------------------------------------------- */
 
     function BuilderBanner({ sessionId, t, openPanel }) {
-      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 15000)
+      // The banner sits in the composer dock of every session, so it must not be
+      // what makes a plain conversation poll `/panel`. The cheap session read
+      // says whether this is a Builder; only then does the panel poll run.
+      const [session] = usePolling(`/session?sessionId=${encodeURIComponent(sessionId)}`, 30000, { key: `session:${sessionId}` })
+      const isBuilder = session.data?.role === 'builder'
+      const [state, reload] = usePolling(`/panel?sessionId=${encodeURIComponent(sessionId)}`, 15000, {
+        key: `panel:${sessionId}`,
+        enabled: isBuilder,
+      })
       const data = state.data
       if (!data || data.role !== 'builder') return null
       const issue = data.issue
@@ -3028,6 +3129,9 @@ window.__ModuleLoader__.load({
       'common.retry': 'Retry',
       'common.save': 'Save',
       'common.updated': 'Updated',
+      'common.refreshFailed': 'Refresh failed',
+      'common.stale': 'showing the last good data',
+      'linear.readFailed': 'Linear read failed',
       'credentials.configured': 'configured ({source})',
       'credentials.missing': 'not configured',
       'credentials.save': 'Save key',
@@ -3215,6 +3319,9 @@ window.__ModuleLoader__.load({
       'common.retry': '重试',
       'common.save': '保存',
       'common.updated': '更新于',
+      'common.refreshFailed': '刷新失败',
+      'common.stale': '显示的是上次成功的数据',
+      'linear.readFailed': 'Linear 读取失败',
       'credentials.configured': '已配置（{source}）',
       'credentials.missing': '未配置',
       'credentials.save': '保存 Key',
