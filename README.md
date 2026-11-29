@@ -22,6 +22,8 @@ Architect.
 | `client.js` | Header role badge + switcher, hero launcher, Builder issue banner, role-aware right sidebar |
 | `locale/*.json` | Plugin title/description for the Plugins page |
 | `icon.svg` | Workflow glyph |
+| `icons/*.svg` | The Planner / Architect / Builder marks; `client.js` embeds them verbatim and tints each with the role colour |
+| `scripts/` | Dependency-free smoke suites behind `npm test` (not shipped in the package) |
 
 The Host plugin has no npm dependencies; it uses Node built-ins and the
 credentials, tools, workspace and web-server services DSH already provides.
@@ -302,7 +304,12 @@ No build step, no dependencies. Two dependency-free smoke suites live in
 npm test            # syntax check + both suites
 npm run test:host   # Host HTTP API, state persistence, caches, tool contracts
 npm run test:client # slot registration, shared polling, panel rendering
+npm run icons       # re-embed icons/*.svg into client.js after changing artwork
 ```
+
+The Planner / Architect / Builder marks live in `icons/` as SVG. `client.js`
+embeds them verbatim (a single module cannot load assets), so change the SVG and
+run `npm run icons`; `test:client` fails if the embedded copies ever drift.
 
 `test:host` boots `index.js` with a stub DSH context, a stubbed Linear/GitHub
 HTTP layer and a throwaway `DSH_HOME`, then drives the real `/workflow/api`

@@ -321,8 +321,65 @@ function elements(node, out = []) {
 const PanelBody = slots.get('sidebar.right.pane.tab#@local/dsh-ai-dev-workflow')
 const Banner = slots.get('conversation.input.dock#ai-dev-workflow-issue-banner')
 const PanelTitle = slots.get('sidebar.right.pane.tab.title#@local/dsh-ai-dev-workflow')
+const Hero = slots.get('conversation.hero.options#ai-dev-workflow-launcher')
+const Badge = slots.get('conversation.session.header.actions#ai-dev-workflow-role')
 
-check('client module registers every slot', Boolean(PanelBody && Banner && PanelTitle && slots.size >= 4), [...slots.keys()].join(','))
+check('client module registers every slot', Boolean(PanelBody && Banner && PanelTitle && Hero && Badge && slots.size >= 5), [...slots.keys()].join(','))
+
+/* ---------------------------------------------------------------- */
+/* Agent glyphs: the embedded copies must be the artwork in icons/   */
+/* ---------------------------------------------------------------- */
+
+const glyphFiles = { planner: 'planner.svg', architect: 'architect.svg', builder: 'builder.svg' }
+const ROLE_COLOURS = { planner: '#22d3ee', architect: '#f59e0b', builder: '#34d399' }
+
+for (const [role, file] of Object.entries(glyphFiles)) {
+  const svg = await readFile(join(REPO, 'icons', file), 'utf8')
+  const paths = [...svg.matchAll(/<path\b[^>]*?\sd="([^"]+)"/g)].map((match) => match[1])
+  check(`${role} glyph keeps every path from icons/${file}`, paths.length > 0 && paths.every((path) => source.includes(path)), `${paths.length} paths`)
+}
+
+const hero = mount(Hero, { sessionId: 's1', t: ctx.locale.bind('x'), startRole: async () => {} })
+// Rendering the hero is what first reaches the shared glyph component.
+const AgentIcon = captured.get('AgentIcon')
+check('agent glyph component was reached', Boolean(AgentIcon))
+
+const heroGlyphs = elements(hero.tree).filter((element) => element.type === AgentIcon)
+check(
+  'hero renders one glyph per workflow mode',
+  heroGlyphs.length === 3 && heroGlyphs.map((element) => element.props.role).join(',') === 'planner,architect,builder',
+  heroGlyphs.map((element) => element.props.role).join(','),
+)
+check(
+  'hero glyphs are icon-sized, not dots',
+  heroGlyphs.every((element) => element.props.size === 15) && !elements(hero.tree).some((element) => element.props?.className === 'adw-dot'),
+  heroGlyphs.map((element) => element.props.size).join(','),
+)
+const heroPills = elements(hero.tree).filter((element) => element.props?.className === 'adw-hero-pill')
+check(
+  'hero pills carry no border or background',
+  heroPills.length === 3 && heroPills.every((pill) => !('border' in (pill.props.style ?? {})) && !('borderColor' in (pill.props.style ?? {})) && !('background' in (pill.props.style ?? {}))),
+  JSON.stringify(heroPills[0]?.props.style),
+)
+check('hero still shows the mode names', ['Planner', 'Architect', 'Builder'].every((name) => texts(hero.tree).join(' ').includes(name)))
+
+if (AgentIcon) {
+  for (const [role, colour] of Object.entries(ROLE_COLOURS)) {
+    const glyph = mount(AgentIcon, { role, size: 14 }).tree
+    const glyphPaths = elements(glyph).filter((element) => element.type === 'path')
+    const [, , viewWidth, viewHeight] = glyph.props.viewBox.split(' ').map(Number)
+    const expectedWidth = Math.round(((14 * viewWidth) / viewHeight) * 100) / 100
+    check(
+      `${role} glyph renders its paths at the right scale`,
+      glyph.type === 'svg' && glyphPaths.length === 3 && glyphPaths.every((element) => element.props.fill === 'currentColor')
+        && glyph.props.height === 14 && Math.abs(glyph.props.width - expectedWidth) < 0.01,
+      `${glyph.props.viewBox} -> ${glyph.props.width}x${glyph.props.height}, paths=${glyphPaths.length}`,
+    )
+    check(`${role} glyph is tinted with the role colour`, glyph.props.style?.color === colour, glyph.props.style?.color)
+  }
+  const fallback = mount(AgentIcon, { role: 'reviewer', size: 14 }).tree
+  check('roles without artwork fall back to the colour dot', fallback.type === 'span' && fallback.props.className === 'adw-dot', String(fallback.props?.className))
+}
 
 const builderPanel = {
   sessionId: 's1',
@@ -373,6 +430,39 @@ await new Promise((resolve) => setTimeout(resolve, 5))
 check('banner learns the role from /session', sessionCalls() === 1, String(sessionCalls()))
 check('banner shares the panel poll instead of adding one', panelCalls() === 1, `${panelCalls()} panel calls`)
 check('banner renders the issue key', texts(banner.tree).join(' ').includes('PD-137'))
+
+/* --- the same glyph is used by the header badge and the role chip --- */
+
+const RoleChip = captured.get('RoleChip')
+
+const badgeView = mount(Badge, {
+  sessionId: 's1',
+  t: ctx.locale.bind('x'),
+  openPanel: () => {},
+  prepareRole: async () => ({ sessionId: null, create: false }),
+  prepareBuilder: async () => ({}),
+})
+const badgeTrigger = elements(badgeView.tree).find((element) => element.props?.className === 'adw-badge')
+check('header badge shows the glyph', Boolean(badgeTrigger) && elements(badgeTrigger).some((element) => element.type === AgentIcon), JSON.stringify(badgeTrigger?.props?.children?.length))
+check(
+  'header badge keeps the role colour and drops the box',
+  badgeTrigger?.props?.style?.color === ROLE_COLOURS.builder && !('background' in (badgeTrigger?.props?.style ?? {})) && !('borderColor' in (badgeTrigger?.props?.style ?? {})),
+  JSON.stringify(badgeTrigger?.props?.style),
+)
+
+if (RoleChip) {
+  const chip = mount(RoleChip, { role: 'architect', label: 'Architect', issueId: 'PD-137' })
+  const chipSvg = elements(chip.tree).some((element) => element.type === AgentIcon)
+  check('role chip shows the glyph, not a dot', chipSvg && !elements(chip.tree).some((element) => element.props?.className === 'adw-dot'))
+  check(
+    'role chip has no background or border',
+    !('background' in (chip.tree.props.style ?? {})) && !('borderColor' in (chip.tree.props.style ?? {})) && !('border' in (chip.tree.props.style ?? {})),
+    JSON.stringify(chip.tree.props.style),
+  )
+  check('role chip keeps the role colour and the issue key', chip.tree.props.style?.color === ROLE_COLOURS.architect && texts(chip.tree).join(' ').includes('PD-137'))
+} else {
+  check('role chip component was reached', false, 'RoleChip never rendered')
+}
 
 tick()
 await new Promise((resolve) => setTimeout(resolve, 5))

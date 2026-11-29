@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-ai-dev-workflow",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "private": true,
   "engines": {
     "dsh": ">=0.2.0"
@@ -30,7 +30,8 @@
     "check": "node --check index.js && node --check client.js",
     "test": "npm run check && node scripts/test-host.mjs && node scripts/test-client.mjs",
     "test:host": "node scripts/test-host.mjs",
-    "test:client": "node scripts/test-client.mjs"
+    "test:client": "node scripts/test-client.mjs",
+    "icons": "node scripts/embed-icons.mjs"
   },
   "dsh": {
     "bundle": {

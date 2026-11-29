@@ -36,6 +36,45 @@ window.__ModuleLoader__.load({
       viewer: 'Repo viewer',
     }
 
+    /**
+     * Agent glyphs, verbatim from `icons/*.svg` (regenerate with `npm run icons`).
+     * They are not square (86x67, 86x66, 85x66) and are filled with one flat
+     * colour, so each call site sets a height and `currentColor` supplies the
+     * role colour.
+     */
+    const AGENT_GLYPH = {
+      planner: {
+        viewBox: '0 0 86 67',
+        width: 86,
+        height: 67,
+        paths: [
+          'M43.0131 14.6328C43.0122 4.45917 42.7794 3.99894 44.3133 2.13285C46.2974 -0.280391 46.7975 0.0110282 62.7944 0.0110282C80.9589 0.0105708 81.0532 -0.0891615 82.3529 0.659287C85.7236 2.6004 85.1637 6.45656 85.1641 6.85549C85.1747 16.2591 85.4803 17.5341 83.2345 19.4963C81.5999 20.9241 81.3578 20.7562 65.9964 20.7503C47.4384 20.7439 47.3446 20.861 45.8985 20.0636C42.6856 18.2917 43.0227 14.8414 43.0131 14.6328Z',
+          'M0.0287879 55.1411C0.0324478 51.9355 -0.305177 49.8388 1.57281 47.8263C3.38171 45.888 3.94899 46.0069 18.0373 46.0088C38.8987 46.0115 38.9994 45.8692 40.3521 46.636C43.5852 48.4696 43.0943 52.2567 43.0948 52.3966C43.109 61.8296 43.3038 62.8781 41.6514 64.5772C39.7478 66.5344 39.2148 66.2123 25.3571 66.2416C4.48974 66.2855 4.33511 66.5778 2.58477 65.489C-0.474906 63.5859 0.0338203 60.8258 0.0287879 55.1411Z',
+          'M23.5714 39.7977C23.2877 38.5277 23.285 38.5218 23.2928 31.9578C23.2937 30.8502 22.4286 25.2062 27.4687 23.9156C29.0727 23.5052 58.6185 23.567 59.8771 23.852C65.011 25.014 64.1697 30.2852 64.1692 33.7877C64.1688 36.7769 64.9689 41.9086 60.3099 43.2046C58.6917 43.6548 58.6588 43.4233 39.3163 43.4096C27.6014 43.4018 25.3926 44.2079 23.5714 39.7977Z',
+        ],
+      },
+      architect: {
+        viewBox: '0 0 86 66',
+        width: 86,
+        height: 66,
+        paths: [
+          'M59.0038 0.00272994C80.3247 0.0146845 80.458 -0.143945 82.077 0.856556C85.8151 3.16654 85.2638 5.24479 85.2711 15.2539C85.2776 23.9991 85.7286 26.1753 82.4089 28.523C80.6751 29.7493 80.498 29.552 60.843 29.5727C35.8764 29.5994 35.8801 29.6601 33.7135 29.5341C30.8546 29.3672 28.1174 26.9262 27.9915 23.5435C27.9836 23.3274 27.8949 12.6037 27.9745 8.35756C27.9754 8.30147 27.1128 2.26443 31.8514 0.479529C33.3834 -0.0975065 33.4312 0.0174432 59.0038 0.00272994Z',
+          'M23.9832 3.34329C24.9156 5.30107 24.7878 5.39441 24.792 20.3118C24.7929 23.4384 24.803 58.8413 24.7892 59.3916C24.7727 60.0625 24.6471 65.0765 19.4676 65.8714C19.423 65.8783 6.46659 66.2659 4.3396 65.6618C0.104022 64.458 0.0244838 60.005 0.0139086 59.3958C-0.00310359 58.4458 0.0221889 41.7628 0.00655603 8.3573C0.00563645 6.15996 -0.478064 0.202468 7.04777 0.146374C19.4685 0.0539563 19.7991 0.177641 20.8318 0.565703C22.6291 1.24021 23.8011 3.06052 23.9832 3.34329Z',
+          'M33.5158 44.1791C33.5273 44.1405 33.7572 42.5468 35.1457 41.0493C36.0713 40.0511 37.1729 39.6424 37.3739 39.5679C38.7275 39.0658 38.7767 39.189 74.637 39.1771C78.1783 39.1757 82.9376 38.3963 84.8586 43.2604C85.3331 44.4614 85.4122 44.6619 85.2669 59.394C85.2609 59.9977 85.2182 64.3354 81.0079 65.6237C79.7752 66.0007 79.7508 65.9589 51.1878 65.9584C37.812 65.9579 37.0552 66.3147 34.8731 63.7211C33.3838 61.9513 33.3811 60.3876 33.3686 58.9328C33.2601 46.1447 33.3636 45.3497 33.5158 44.1791Z',
+        ],
+      },
+      builder: {
+        viewBox: '0 0 85 66',
+        width: 85,
+        height: 66,
+        paths: [
+          'M69.9324 7.20325C74.2866 11.945 76.8488 15.0077 70.6429 20.0733C68.6502 21.7005 47.0195 40.5642 45.7456 41.1868C40.6119 43.6941 38.6407 39.6748 33.4876 33.9822C29.9789 30.1056 27.8829 27.3175 33.1735 22.5631C43.371 13.3981 43.6012 13.6767 53.7496 4.46085C58.7822 -0.109078 61.7157 -2.08997 66.2343 3.02001C69.6389 6.87061 69.6345 6.87017 69.9324 7.20325Z',
+          'M0.0238766 50.6203C0.0489234 47.9451 -0.198029 45.3086 3.15472 43.434C4.6483 42.5987 4.75068 42.6884 26.5238 42.6919C35.6913 42.6936 39.5397 42.0481 41.1278 46.6317C41.7772 48.5058 41.4156 60.7862 41.3361 61.1421C40.1039 66.6796 35.8192 65.9726 28.2814 65.9691C4.83769 65.9577 4.72212 66.1145 3.17406 65.2454C-0.462115 63.203 0.0181642 61.2093 0.0238766 50.6203Z',
+          'M84.8531 60.7145C84.7797 61.1513 84.6448 64.0826 81.4058 65.4492C79.8986 66.085 79.8327 65.9589 52.889 65.9695C49.7635 65.9708 43.6327 66.7332 43.5295 59.4103C43.3612 47.4683 43.7004 46.8012 44.1938 45.8319C46.046 42.1913 48.8723 42.6892 59.9197 42.6918C80.3934 42.6962 80.5512 42.5341 82.2834 43.6629C84.0542 44.8173 84.6909 46.266 84.8645 47.9947C84.9111 48.4605 85.0561 56.2074 84.8531 60.7145Z',
+        ],
+      },
+    }
+
     const GROUP_ORDER = ['Backlog', 'Todo', 'In Progress', 'Done', 'Canceled']
     const GROUP_COLOR = {
       Backlog: '#94a3b8',
@@ -47,9 +86,9 @@ window.__ModuleLoader__.load({
 
     const CSS = `
       .adw-root { color: var(--dsw-alias-label-primary); font: var(--dsw-font-xs-13, 13px/1.45 var(--dsw-font-family, system-ui)); }
-      .adw-badge { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 9px; border-radius:999px; border:1px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; font-size:12px; line-height:1; transition: background .12s ease, border-color .12s ease; }
+      .adw-badge { display:inline-flex; align-items:center; gap:6px; height:26px; padding:0 6px; border-radius:8px; border:0; background:transparent; color:var(--dsw-alias-label-secondary); cursor:pointer; font-size:12px; line-height:1; transition: background .12s ease, color .12s ease; }
       .adw-badge:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
-      .adw-badge-dot { width:7px; height:7px; border-radius:50%; flex:none; }
+      .adw-agent-icon { display:block; }
       .adw-badge-code { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color:var(--dsw-alias-label-tertiary); }
       .adw-menu { position:fixed; z-index:1000; width:330px; max-height:min(520px, calc(100vh - 90px)); overflow:auto; box-sizing:border-box; padding:6px; border-radius:12px; border:0.5px solid var(--dsw-alias-border-l1); background:var(--dsw-alias-bg-layer-2); box-shadow:0 18px 50px rgba(0,0,0,.28); }
       .adw-menu-head { display:flex; align-items:center; justify-content:space-between; padding:7px 9px 6px; color:var(--dsw-alias-label-tertiary); font-size:11px; letter-spacing:.02em; text-transform:uppercase; }
@@ -69,7 +108,7 @@ window.__ModuleLoader__.load({
       .adw-panel-body { flex:1; min-height:0; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
       .adw-card { border:0.5px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); padding:10px 11px; }
       .adw-card-title { display:flex; align-items:center; gap:7px; justify-content:space-between; font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary); margin-bottom:8px; }
-      .adw-role-chip { display:inline-flex; align-items:center; gap:6px; padding:3px 8px; border-radius:999px; border:1px solid; font-size:11px; line-height:1.2; font-weight:600; }
+      .adw-role-chip { display:inline-flex; align-items:center; gap:6px; padding:1px 0; border-radius:0; border:0; background:transparent; font-size:11px; line-height:1.2; font-weight:600; }
       .adw-dot { width:7px; height:7px; border-radius:50%; flex:none; }
       .adw-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; height:26px; padding:0 9px; border-radius:7px; border:0.5px solid var(--dsw-alias-border-l2); background:var(--dsw-alias-bg-layer-1); color:var(--dsw-alias-label-secondary); cursor:pointer; font-size:12px; white-space:nowrap; flex:none; }
       .adw-btn:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-primary); }
@@ -136,7 +175,7 @@ window.__ModuleLoader__.load({
       .adw-footer { color:var(--dsw-alias-label-quaternary); font-size:10.5px; text-align:center; padding:2px 0 6px; }
       .adw-hero { display:flex; align-items:center; gap:6px; }
       .adw-hero-label { color:var(--dsw-alias-label-tertiary); font-size:11px; margin-right:1px; }
-      .adw-hero-pill { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 8px; border-radius:999px; border:1px solid; background:transparent; cursor:pointer; font-size:11px; line-height:1; }
+      .adw-hero-pill { display:inline-flex; align-items:center; gap:5px; height:24px; padding:0 6px; border-radius:0; border:0; background:transparent; cursor:pointer; font-size:11px; line-height:1; }
       .adw-hero-pill:hover { filter:brightness(1.15); }
       .adw-hero-pill[disabled] { opacity:.5; cursor:default; }
       .adw-collapse { border:0; background:transparent; color:var(--dsw-alias-label-tertiary); cursor:pointer; font-size:11px; padding:2px 0; }
@@ -616,12 +655,40 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * The role mark used by every workflow surface: hero launcher, header badge,
+     * role menu, panel header and the panel tab title. Roles without artwork
+     * (reviewer, viewer) keep the plain colour dot.
+     */
+    function AgentIcon({ role, size = 14 }) {
+      const glyph = AGENT_GLYPH[role]
+      const color = ROLE_COLOR[role] || ROLE_COLOR.viewer
+      if (!glyph) return h('span', { className: 'adw-dot', style: { background: color.fg } })
+      const width = Math.round(((size * glyph.width) / glyph.height) * 100) / 100
+      return h('svg', {
+        className: 'adw-agent-icon',
+        width,
+        height: size,
+        viewBox: glyph.viewBox,
+        fill: 'none',
+        style: { color: color.fg, flex: 'none' },
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, glyph.paths.map((path, index) => h('path', {
+        key: index,
+        d: path,
+        fill: 'currentColor',
+        fillRule: 'evenodd',
+        clipRule: 'evenodd',
+      })))
+    }
+
     function RoleChip({ role, label, issueId }) {
       const color = ROLE_COLOR[role] || ROLE_COLOR.viewer
       return h('span', {
         className: 'adw-role-chip',
-        style: { color: color.fg, background: color.bg, borderColor: color.border },
-      }, h('span', { className: 'adw-dot', style: { background: color.fg } }), label || ROLE_LABEL[role] || role, issueId ? h('span', { className: 'adw-badge-code', style: { color: color.fg } }, issueId) : null)
+        style: { color: color.fg },
+      }, h(AgentIcon, { role, size: 13 }), label || ROLE_LABEL[role] || role, issueId ? h('span', { className: 'adw-badge-code', style: { color: color.fg } }, issueId) : null)
     }
 
     /* ---------------------------------------------------------------- */
@@ -743,11 +810,11 @@ window.__ModuleLoader__.load({
           ref: triggerRef,
           type: 'button',
           className: 'adw-badge',
-          style: { borderColor: color.border, background: color.bg, color: color.fg },
+          style: { color: color.fg },
           title: t('badge.title', { role: label }),
           onClick: toggle,
         },
-          h('span', { className: 'adw-badge-dot', style: { background: color.fg } }),
+          h(AgentIcon, { role, size: 14 }),
           h('span', null, label),
           issueId ? h('span', { className: 'adw-badge-code', style: { color: color.fg } }, issueId) : null,
           h(ChevronDown, { size: 9 }),
@@ -976,10 +1043,10 @@ window.__ModuleLoader__.load({
             className: 'adw-hero-pill',
             disabled: busy !== null,
             title: t('hero.start', { role: ROLE_LABEL[role] }),
-            style: { color: color.fg, borderColor: color.border, background: color.bg },
+            style: { color: color.fg },
             onClick: () => void go(role),
           },
-            h('span', { className: 'adw-dot', style: { background: color.fg } }),
+            h(AgentIcon, { role, size: 15 }),
             ROLE_LABEL[role],
           )
         }),
@@ -3027,7 +3094,7 @@ window.__ModuleLoader__.load({
               ? t('panel.review')
               : t('panel.title')
       return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
-        role ? h('span', { className: 'adw-dot', style: { background: (ROLE_COLOR[role] || ROLE_COLOR.viewer).fg } }) : null,
+        role ? h(AgentIcon, { role, size: 11 }) : null,
         label,
       )
     }
