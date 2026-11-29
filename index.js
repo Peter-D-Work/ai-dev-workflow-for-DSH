@@ -572,7 +572,12 @@ async function credentialStatus(name) {
 /* GitHub credentials: stored -> env -> gh CLI -> git credential       */
 /* ------------------------------------------------------------------ */
 
-function runCapture(command, args, timeoutMs = 5000) {
+/**
+ * Run a helper without ever letting it ask a human anything. `gh` and Git
+ * Credential Manager both have their own interactive UI; the panel is a
+ * background reader, so those prompts must stay disabled.
+ */
+function runCapture(command, args, timeoutMs = 5000, extraEnv = {}) {
   return new Promise((resolve) => {
     let settled = false
     const finish = (value) => {
@@ -582,7 +587,16 @@ function runCapture(command, args, timeoutMs = 5000) {
     }
     let child
     try {
-      child = spawn(command, args, { windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })
+      child = spawn(command, args, {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          GH_PROMPT_DISABLED: '1',
+          GH_NO_UPDATE_NOTIFIER: '1',
+          GIT_TERMINAL_PROMPT: '0',
+          ...extraEnv,
+        },
+      })
     } catch {
       finish('')
       return
@@ -615,6 +629,40 @@ function runCapture(command, args, timeoutMs = 5000) {
   })
 }
 
+const ghPathCache = { at: 0, value: null }
+
+/**
+ * Find the GitHub CLI without relying on the DSH process PATH: a CLI installed
+ * after DSH started is not on it until the app restarts.
+ */
+async function resolveGhExecutable() {
+  if (ghPathCache.value !== null && Date.now() - ghPathCache.at < 60000) return ghPathCache.value
+  const env = process.env
+  const candidates = []
+  if (env.ProgramFiles) candidates.push(join(env.ProgramFiles, 'GitHub CLI', 'gh.exe'))
+  if (env['ProgramFiles(x86)']) candidates.push(join(env['ProgramFiles(x86)'], 'GitHub CLI', 'gh.exe'))
+  if (env.LOCALAPPDATA) {
+    candidates.push(join(env.LOCALAPPDATA, 'GitHubCLI', 'bin', 'gh.exe'))
+    candidates.push(join(env.LOCALAPPDATA, 'Programs', 'GitHub CLI', 'gh.exe'))
+  }
+  candidates.push('gh')
+  for (const candidate of candidates) {
+    const version = await runCapture(candidate, ['--version'], 2500)
+    if (!version) continue
+    ghPathCache.value = candidate
+    ghPathCache.at = Date.now()
+    return candidate
+  }
+  ghPathCache.value = ''
+  ghPathCache.at = Date.now()
+  return ''
+}
+
+/**
+ * Read an existing credential from the Git credential helper only. Interactive
+ * helpers (Git Credential Manager) are forced non-interactive: without this,
+ * `git credential fill` opens GCM's own GitHub sign-in window on every call.
+ */
 function gitCredentialPassword() {
   return new Promise((resolve) => {
     let settled = false
@@ -625,9 +673,16 @@ function gitCredentialPassword() {
     }
     let child
     try {
-      child = spawn('git', ['credential', 'fill'], {
+      child = spawn('git', ['-c', 'credential.interactive=false', 'credential', 'fill'], {
         windowsHide: true,
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        env: {
+          ...process.env,
+          GIT_TERMINAL_PROMPT: '0',
+          GCM_INTERACTIVE: 'never',
+          GCM_GUI_PROMPT: '0',
+          GIT_ASKPASS: '',
+          SSH_ASKPASS: '',
+        },
       })
     } catch {
       finish('')
@@ -641,7 +696,7 @@ function gitCredentialPassword() {
         /* ignore */
       }
       finish('')
-    }, 6000)
+    }, 8000)
     child.stdout.on('data', (chunk) => {
       out += chunk
     })
@@ -664,9 +719,23 @@ function gitCredentialPassword() {
 }
 
 const githubAuthCache = { at: 0, value: null }
+// A token found once through the Git credential helper survives shallow probes;
+// a shallow probe no longer runs the helper at all.
+let rememberedGitCredential = ''
 
-async function detectGithubAuth(force = false) {
-  if (!force && githubAuthCache.value && Date.now() - githubAuthCache.at < 30000) return githubAuthCache.value
+/**
+ * Resolve GitHub credentials. Shallow probes (panel polling, status reads)
+ * only look at the credential store, environment and the GitHub CLI. Only an
+ * explicit user action (`deep`) may ask the Git credential helper, and even
+ * then non-interactively.
+ */
+async function detectGithubAuth(deep = false) {
+  if (!deep && githubAuthCache.value && Date.now() - githubAuthCache.at < 30000) return githubAuthCache.value
+  if (deep) {
+    // An explicit detection must see a CLI installed since the last probe.
+    ghPathCache.value = null
+    ghPathCache.at = 0
+  }
   let stored = { value: null, source: null }
   try {
     const hit = await ctxRef.credentials.resolve('GITHUB_TOKEN')
@@ -674,13 +743,13 @@ async function detectGithubAuth(force = false) {
   } catch {
     stored = { value: null, source: null }
   }
-  const ghVersion = await runCapture('gh', ['--version'], 3000)
-  const ghInstalled = Boolean(ghVersion)
+  const gh = await resolveGhExecutable()
+  const ghInstalled = Boolean(gh)
   let ghToken = ''
   let ghAccount = null
   if (ghInstalled && !stored.value) {
-    ghToken = await runCapture('gh', ['auth', 'token'], 6000)
-    if (ghToken) ghAccount = (await runCapture('gh', ['api', 'user', '--jq', '.login'], 6000)) || null
+    ghToken = await runCapture(gh, ['auth', 'token'], 6000)
+    if (ghToken) ghAccount = (await runCapture(gh, ['api', 'user', '--jq', '.login'], 6000)) || null
   }
   let gitToken = ''
   let token = stored.value || ''
@@ -689,12 +758,14 @@ async function detectGithubAuth(force = false) {
     token = ghToken
     source = 'gh'
   }
-  if (!token) {
+  if (!token && deep) {
     gitToken = await gitCredentialPassword()
-    if (gitToken) {
-      token = gitToken
-      source = 'git'
-    }
+    if (gitToken) rememberedGitCredential = gitToken
+  }
+  if (!token && rememberedGitCredential) {
+    token = rememberedGitCredential
+    source = 'git'
+    gitToken = rememberedGitCredential
   }
   const value = {
     token: token || null,
@@ -703,6 +774,8 @@ async function detectGithubAuth(force = false) {
     ghInstalled,
     ghLoggedIn: Boolean(ghToken),
     gitCredential: Boolean(gitToken),
+    ghPath: gh || null,
+    deep,
     checkedAt: Date.now(),
   }
   githubAuthCache.value = value
@@ -715,8 +788,8 @@ async function resolveGithubToken() {
   return auth.token
 }
 
-async function githubAuthStatus(force = false) {
-  const auth = await detectGithubAuth(force)
+async function githubAuthStatus(deep = false) {
+  const auth = await detectGithubAuth(deep)
   return {
     configured: Boolean(auth.token),
     source: auth.source,
@@ -724,6 +797,7 @@ async function githubAuthStatus(force = false) {
     ghInstalled: auth.ghInstalled,
     ghLoggedIn: auth.ghLoggedIn,
     gitCredential: auth.gitCredential,
+    ghPath: auth.ghPath,
   }
 }
 

@@ -2574,8 +2574,17 @@ window.__ModuleLoader__.load({
         setNotice(null)
         try {
           const result = await postJson('/github/detect', {})
+          const status = result?.status
           await reload()
-          if (!result?.status?.configured) setNotice(t('github.notFound'))
+          if (status?.configured) {
+            setNotice(null)
+          } else if (status?.ghInstalled && !status?.ghLoggedIn) {
+            setNotice(t('github.ghNotSignedIn'))
+          } else if (!status?.ghInstalled) {
+            setNotice(t('github.ghStillMissing'))
+          } else {
+            setNotice(t('github.notFound'))
+          }
         } catch (error) {
           setNotice(error.message)
         } finally {
@@ -3148,7 +3157,9 @@ window.__ModuleLoader__.load({
       'github.recommend': 'Recommended: sign in with the GitHub CLI. It configures git push and pull as well as this panel.',
       'github.step1': 'Install the GitHub CLI once (winget install GitHub.cli).',
       'github.step2': 'Sign in with your browser in a terminal.',
-      'github.step3': 'Come back and re-detect; git uses the same login.',
+      'github.step3': 'Come back and re-detect. If you just installed the CLI, restart DSH first: the running process keeps its old PATH.',
+      'github.ghNotSignedIn': 'GitHub CLI is installed but not signed in. Run gh auth login, then detect again.',
+      'github.ghStillMissing': 'The running DSH process cannot find gh. If you just installed it, restart DSH (its PATH does not update live), then detect again.',
       'github.detect': 'Detect sign-in',
       'github.detecting': 'Detecting...',
       'github.installGh': 'Get GitHub CLI',
@@ -3333,7 +3344,9 @@ window.__ModuleLoader__.load({
       'github.recommend': '推荐用 GitHub CLI 登录：它同时配置 git push/pull 和这个侧栏。',
       'github.step1': '安装一次 GitHub CLI（winget install GitHub.cli）。',
       'github.step2': '在终端里用浏览器登录。',
-      'github.step3': '回到这里重新检测；git 会复用同一个登录。',
+      'github.step3': '回到这里重新检测；刚安装完请先重启 DSH（运行中的进程不会更新 PATH），git 会复用同一个登录。',
+      'github.ghNotSignedIn': '已找到 GitHub CLI，但还没有登录。先在终端执行 gh auth login，再点检测。',
+      'github.ghStillMissing': '当前 DSH 进程找不到 gh。如果刚安装，请先重启 DSH（进程 PATH 不会热更新），再点检测。',
       'github.detect': '检测登录状态',
       'github.detecting': '检测中…',
       'github.installGh': '获取 GitHub CLI',

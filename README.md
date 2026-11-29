@@ -175,6 +175,13 @@ pull` work, which is why the panel leads with it. A personal access token is
 still available under **Use a personal access token instead**, with a pre-filled
 `repo` scope link.
 
+Detection is read-only: the panel never opens a sign-in window. It reads the
+credential store and `GITHUB_TOKEN`, then `gh auth token`, and only the explicit
+**Detect sign-in** action consults the Git credential helper — with Git
+Credential Manager forced non-interactive, so it returns a stored credential or
+nothing instead of prompting. If a CLI installed after DSH started is not found,
+restart DSH: its process PATH does not update live.
+
 ## Human gates
 
 The migration keeps the original gates; nothing chains automatically:
