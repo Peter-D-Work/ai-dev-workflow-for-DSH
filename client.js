@@ -36,6 +36,9 @@ window.__ModuleLoader__.load({
       viewer: 'Repo viewer',
     }
 
+    /** How much of the agent colour is mixed into the page background, in percent. */
+    const ROLE_TINT_ALPHA = 3
+
     /**
      * Agent glyphs, verbatim from `icons/*.svg` (regenerate with `npm run icons`).
      * They are not square (86x67, 86x66, 85x66) and are filled with one flat
@@ -100,7 +103,7 @@ window.__ModuleLoader__.load({
       .adw-menu-row .adw-sub { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-tertiary); font-size:11px; margin-top:2px; }
       .adw-menu-sep { height:0.5px; margin:5px 9px; background:var(--dsw-alias-border-l1); }
       .adw-menu-empty { padding:8px 9px 10px; color:var(--dsw-alias-label-tertiary); font-size:12px; }
-      .adw-panel { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--dsw-alias-bg-base); color:var(--dsw-alias-label-primary); }
+      .adw-panel { display:flex; flex-direction:column; height:100%; min-height:0; background:var(--dsw-alias-bg-base); background:color-mix(in srgb, var(--dsw-alias-bg-base), var(--adw-tint-color, var(--dsw-alias-bg-base)) var(--adw-tint-alpha, 0%)); color:var(--dsw-alias-label-primary); }
       .adw-panel-head { display:flex; align-items:center; gap:8px; padding:11px 12px; border-bottom:0.5px solid var(--dsw-alias-border-l1); flex:none; }
       .adw-panel-head .adw-grow { flex:1; min-width:0; }
       .adw-panel-title { font-size:13px; font-weight:600; }
@@ -148,11 +151,11 @@ window.__ModuleLoader__.load({
       .adw-branch-name { font-size:11.5px; font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .adw-branch-sub { color:var(--dsw-alias-label-tertiary); font-size:10.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
       .adw-graph { margin:0; padding:8px; border-radius:8px; background:var(--dsw-alias-bg-base); border:0.5px solid var(--dsw-alias-border-l1); color:var(--dsw-alias-label-secondary); font:10.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space:pre; overflow:auto; max-height:340px; }
-      .adw-banner { margin:0 auto 6px; width:100%; max-width:var(--dsh-conversation-max-width, 760px); box-sizing:border-box; display:flex; align-items:stretch; gap:0; border:0.5px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); overflow:hidden; }
+      .adw-banner { margin:0 auto 6px; width:100%; max-width:var(--dsh-conversation-max-width, 760px); box-sizing:border-box; display:flex; align-items:stretch; gap:0; border:0.5px solid var(--dsw-alias-border-l1); border-radius:10px; background:var(--dsw-alias-bg-layer-1); overflow:hidden; user-select:none; }
       .adw-banner-accent { width:3px; flex:none; background:#34d399; }
       .adw-banner-main { flex:1; min-width:0; padding:7px 10px; }
       .adw-banner-top { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
-      .adw-banner-title { font-size:12.5px; font-weight:600; margin-top:2px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-banner-title { font-size:12.5px; font-weight:600; margin-top:2px; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
       .adw-banner-actions { display:flex; align-items:center; gap:5px; padding:6px 8px; flex:none; }
       .adw-neighbor { display:inline-flex; align-items:center; gap:4px; max-width:130px; height:24px; padding:0 7px; border-radius:6px; border:0.5px solid var(--dsw-alias-border-l1); background:transparent; color:var(--dsw-alias-label-tertiary); font-size:10.5px; cursor:pointer; }
       .adw-neighbor:hover { background:var(--dsw-alias-interactive-bg-hover); color:var(--dsw-alias-label-secondary); }
@@ -340,7 +343,26 @@ window.__ModuleLoader__.load({
       .adw-planner-graph .adw-graph-wrap { flex:1; min-height:0; display:flex; flex-direction:column; }
       .adw-planner-graph .adw-graph-svg { flex:1; min-height:0; width:100%; height:100%; }
 
-      @media (prefers-reduced-motion: reduce) { .adw-seg-btn, .adw-gnode-dot, .adw-tl-features, .adw-issues-toggle svg { transition:none; } .adw-flash { animation:none; } }
+      /* Whole-page role tint. The conversation publishes its phase on
+         [data-phase] (hero / settling / active), which the left sidebar never
+         carries, so the wash stays off it.
+
+         The right panel is deliberately absent here: the workflow panel already
+         mixes the tint into its own opaque background (.adw-panel), and a wash on
+         the panel element as well would be applied twice — visibly darker than
+         the conversation beside it.
+
+         It is a background *image* on purpose: a background-color here would
+         replace the app's own opaque base, and a translucent replacement lets a
+         neighbouring pane (or an inactive tab that stays mounted) show through.
+         A gradient layered over the untouched background-color cannot do that. */
+      html[data-adw-role] [data-phase='hero'],
+      html[data-adw-role] [data-phase='settling'],
+      html[data-adw-role] [data-phase='active'] {
+        background-image: linear-gradient(var(--adw-wash, rgba(0, 0, 0, 0)), var(--adw-wash, rgba(0, 0, 0, 0)));
+      }
+
+      @media (prefers-reduced-motion: reduce) { .adw-seg-btn, .adw-gnode-dot, .adw-tl-features, .adw-issues-toggle svg { transition:none; } .adw-flash { animation:none; } html[data-adw-role] [data-phase], html[data-adw-role] [data-sidebar-right-session] { transition:none; } }
     `
 
     /* ---------------------------------------------------------------- */
@@ -403,6 +425,7 @@ window.__ModuleLoader__.load({
           listeners: new Set(),
           intervals: new Map(),
           timer: null,
+          retryTimer: 0,
           intervalMs: 0,
           onVisible: null,
           generation: 0,
@@ -426,14 +449,34 @@ window.__ModuleLoader__.load({
         if (generation !== entry.generation) return
         const current = entry.state
         entry.state = { loading: false, data: current.data, error: error.message, updatedAt: current.updatedAt }
+        // A session that is not live yet answers 404; waiting a full interval
+        // would leave the shell (banner, role badge) looking empty for 15-30s.
+        if (entry.listeners.size > 0 && !entry.retryTimer) {
+          entry.retryTimer = window.setTimeout(() => {
+            entry.retryTimer = 0
+            if (entry.listeners.size > 0) void pollLoad(entry)
+          }, 2000)
+        }
+      }
+      if (entry.retryTimer && !entry.state.error) {
+        window.clearTimeout(entry.retryTimer)
+        entry.retryTimer = 0
       }
       pollPublish(entry)
+    }
+
+    /** Refresh one shared poll now, e.g. right after the Host changed a role. */
+    function refreshPoll(key) {
+      const entry = pollers.get(key)
+      if (entry && entry.listeners.size > 0) void pollLoad(entry)
     }
 
     function pollStop(entry) {
       if (entry.timer) window.clearInterval(entry.timer)
       entry.timer = null
       entry.intervalMs = 0
+      if (entry.retryTimer) window.clearTimeout(entry.retryTimer)
+      entry.retryTimer = 0
       if (entry.onVisible) document.removeEventListener('visibilitychange', entry.onVisible)
       entry.onVisible = null
     }
@@ -683,6 +726,228 @@ window.__ModuleLoader__.load({
       })))
     }
 
+    /**
+     * Whole-page role tint.
+     *
+     * DSH paints the conversation column and the right panel itself, so the role
+     * colour travels through custom properties on <html> plus stylesheet rules
+     * that match those two regions by their own data attributes (the conversation
+     * root carries `data-phase`, the right panel carries
+     * `data-sidebar-right-session`). The left sidebar matches neither, which is
+     * what keeps it untinted. The alpha itself lives at the top of the module,
+     * where the stylesheet can interpolate it.
+     */
+
+    function roleTintRgb(hex) {
+      const value = String(hex || '').replace('#', '')
+      const full = value.length === 3 ? value.split('').map((part) => part + part).join('') : value
+      return [0, 2, 4].map((at) => parseInt(full.slice(at, at + 2), 16) || 0)
+    }
+
+    /**
+     * Follow whichever conversation is on screen and paint its role colour.
+     * Kept apart from the DOM wiring so it can be driven directly in tests:
+     * `sync()` reads the visible conversation's session, asks the Host for its
+     * role, and updates the custom properties; `dispose()` restores the base.
+     */
+    function createRoleTint(options) {
+      const doc = options.document
+      const request = options.request
+      const retryDelay = options.retryDelay ?? 700
+      // A blank conversation can have its agent preset switched in place (the
+      // preset chip beside the workspace picker), which keeps the session id —
+      // so the role has to be re-read while the conversation is still blank.
+      const refreshMs = options.refreshMs ?? 1200
+      const fadeMs = options.fadeMs ?? 420
+      const targetAlpha = ROLE_TINT_ALPHA / 100
+      let sessionId = null
+      let role = null
+      let resolvedAt = 0
+      let disposed = false
+      let washAlpha = 0
+      let washRgb = null
+      let frame = 0
+
+      const rootOf = () => (doc ? doc.documentElement : null)
+      const viewOf = () => (doc ? doc.defaultView : null)
+
+      const writeWash = (alpha) => {
+        const root = rootOf()
+        if (!root || !root.style) return
+        washAlpha = alpha
+        const rgb = washRgb || [0, 0, 0]
+        root.style.setProperty('--adw-tint-color', `rgb(${rgb[0]} ${rgb[1]} ${rgb[2]})`)
+        root.style.setProperty('--adw-wash', `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Math.round(alpha * 1000) / 1000})`)
+        // The panel mixes its own opaque background with the same alpha, so both
+        // regions fade on one curve instead of one lagging behind the other.
+        root.style.setProperty('--adw-tint-alpha', `${Math.round(alpha * 10000) / 100}%`)
+      }
+
+      const stopFade = () => {
+        const view = viewOf()
+        if (frame && view && typeof view.cancelAnimationFrame === 'function') view.cancelAnimationFrame(frame)
+        frame = 0
+      }
+
+      /**
+       * Fade the old colour out, swap at the bottom, then fade the new one in.
+       * A gradient cannot transition, so the value is interpolated per frame;
+       * doing it here also keeps the panel and the conversation on one curve.
+       */
+      const fadeTo = (rgb, endAlpha, done) => {
+        const view = viewOf()
+        stopFade()
+        const raf = view && typeof view.requestAnimationFrame === 'function' ? view.requestAnimationFrame.bind(view) : null
+        if (!raf) {
+          washRgb = rgb
+          writeWash(endAlpha)
+          if (done) done()
+          return
+        }
+        const startAlpha = washAlpha
+        const startRgb = washRgb
+        const started = Date.now()
+        const half = Math.max(60, fadeMs / 2)
+        const step = () => {
+          const elapsed = Date.now() - started
+          if (elapsed < half) {
+            washRgb = startRgb
+            writeWash(startAlpha * (1 - elapsed / half))
+          } else {
+            washRgb = rgb
+            const progress = Math.min(1, (elapsed - half) / half)
+            writeWash(endAlpha * progress)
+            if (progress >= 1) {
+              frame = 0
+              if (done) done()
+              return
+            }
+          }
+          frame = raf(step)
+        }
+        frame = raf(step)
+      }
+
+      const paint = () => {
+        const root = rootOf()
+        if (!root) return
+        if (disposed || !role) {
+          const clear = () => {
+            const node = rootOf()
+            if (!node) return
+            node.removeAttribute('data-adw-role')
+            if (node.style) {
+              node.style.removeProperty('--adw-tint-color')
+              node.style.removeProperty('--adw-wash')
+              node.style.removeProperty('--adw-tint-alpha')
+            }
+            washRgb = null
+            washAlpha = 0
+          }
+          if (washAlpha <= 0.0001 && !frame) {
+            clear()
+            return
+          }
+          fadeTo(washRgb, 0, clear)
+          return
+        }
+        const [red, green, blue] = roleTintRgb((ROLE_COLOR[role] || ROLE_COLOR.viewer).fg)
+        // The attribute comes first so the rule matches while the wash is still
+        // transparent; writeWash supplies the colour as the fade runs.
+        root.setAttribute('data-adw-role', role)
+        fadeTo([red, green, blue], targetAlpha)
+      }
+
+      const commit = (nextRole) => {
+        const changed = nextRole !== role
+        role = nextRole
+        // Only a real change repaints. Re-reading the same role (the blank
+        // conversation is polled so an in-place preset switch is noticed) must not
+        // restart the fade, or the background pulses every refresh.
+        if (changed) paint()
+        if (changed && typeof options.onRoleChange === 'function') {
+          try {
+            options.onRoleChange(sessionId, role)
+          } catch {
+            /* a listener must not break the tint */
+          }
+        }
+      }
+
+      const visibleConversation = () => {
+        const nodes = doc && doc.querySelectorAll ? [...doc.querySelectorAll('[data-conversation-content]')] : []
+        if (nodes.length <= 1) return nodes[0] ?? null
+        // Measuring forces layout, and this runs while the answer streams in;
+        // only embedded occurrences make the choice ambiguous.
+        return nodes.find((node) => {
+          if (typeof node.getClientRects === 'function') return node.getClientRects().length > 0
+          return node.offsetParent !== null
+        }) ?? nodes[0]
+      }
+
+      // A session created by the hero launcher is not live for a moment, so the
+      // first read can fail before its preset is registered. Retry a few times
+      // rather than leaving a brand-new conversation untinted.
+      const resolveRole = async (id, tries) => {
+        try {
+          const info = await request(id)
+          if (disposed || sessionId !== id) return undefined
+          return (info && info.role) || null
+        } catch {
+          if (disposed || sessionId !== id) return undefined
+          if (tries <= 1) return null
+          await new Promise((resolve) => setTimeout(resolve, retryDelay))
+          if (disposed || sessionId !== id) return undefined
+          return resolveRole(id, tries - 1)
+        }
+      }
+
+      const sync = async () => {
+        if (disposed) return null
+        const node = visibleConversation()
+        const next = node && typeof node.getAttribute === 'function' ? node.getAttribute('data-conversation-session') : null
+        const phaseNode = node && typeof node.closest === 'function' ? node.closest('[data-phase]') : null
+        const phase = phaseNode && typeof phaseNode.getAttribute === 'function' ? phaseNode.getAttribute('data-phase') : null
+        const blank = phase === 'hero' || phase === 'settling'
+        const switched = next !== sessionId
+        if (!switched && !(blank && Date.now() - resolvedAt >= refreshMs)) return role
+        if (switched) {
+          sessionId = next
+          if (!next) {
+            commit(null)
+            return null
+          }
+          // Leave the previous wash in place until the new role is known: clearing
+          // here would fade out and back in on every session switch.
+        }
+        resolvedAt = Date.now()
+        const previous = sessionId
+        const resolved = await resolveRole(next, 3)
+        if (resolved === undefined || disposed || sessionId !== previous) return role
+        commit(resolved)
+        return role
+      }
+
+      const dispose = () => {
+        disposed = true
+        stopFade()
+        role = null
+        washAlpha = 0
+        washRgb = null
+        const root = rootOf()
+        if (root) {
+          root.removeAttribute('data-adw-role')
+          if (root.style) {
+            root.style.removeProperty('--adw-tint-color')
+            root.style.removeProperty('--adw-wash')
+            root.style.removeProperty('--adw-tint-alpha')
+          }
+        }
+      }
+
+      return { sync, dispose }
+    }
+
     function RoleChip({ role, label, issueId }) {
       const color = ROLE_COLOR[role] || ROLE_COLOR.viewer
       return h('span', {
@@ -728,6 +993,10 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!role) return
+        // A Builder with no issue yet has nothing to show: opening the panel would
+        // drop the user on an empty picker. It opens once an issue is bound (the
+        // dependency below re-runs) or when they open it themselves.
+        if (role === 'builder' && !issueId) return
         const key = `adw:auto-open:${sessionId}`
         try {
           if (window.localStorage.getItem(key)) return
@@ -739,7 +1008,7 @@ window.__ModuleLoader__.load({
           openPanel()
         }, 650)
         return () => window.clearTimeout(timer)
-      }, [role, sessionId, openPanel])
+      }, [role, sessionId, issueId, openPanel])
 
       if (!role) return null
 
@@ -1022,13 +1291,16 @@ window.__ModuleLoader__.load({
 
     function HeroLauncher({ sessionId, t, startRole }) {
       const [busy, setBusy] = React.useState(null)
+      const [notice, setNotice] = React.useState(null)
       const roles = ['planner', 'architect', 'builder']
       const go = async (role) => {
         setBusy(role)
+        setNotice(null)
         try {
           await startRole(sessionId, role)
-        } catch {
-          /* The Host refusal is visible in the workflow panel. */
+        } catch (error) {
+          // Swallowing this made a refused start look like a dead button.
+          setNotice(error.message)
         } finally {
           setBusy(null)
         }
@@ -1050,6 +1322,7 @@ window.__ModuleLoader__.load({
             ROLE_LABEL[role],
           )
         }),
+        notice ? h('span', { className: 'adw-error', style: { fontSize: 11, marginLeft: 4 }, title: notice }, notice) : null,
       )
     }
 
@@ -1427,35 +1700,65 @@ window.__ModuleLoader__.load({
       return positions
     }
 
-    /** Pick a free side/offset for every label so text does not pile up. */
+    /**
+     * Place one label per dot: beside it on whichever side is free, nudged
+     * vertically when the neighbours are crowded. A label that cannot be placed
+     * without covering another label or a dot is dropped — the map stays
+     * readable, and hovering any dot still shows its full text in the tooltip.
+     */
     function computeLabels(nodes, positions, width, height) {
       const placed = []
+      const dots = []
+      for (const node of nodes) {
+        const point = positions.get(node.id)
+        if (point) dots.push({ x: point.x - 5, y: point.y - 5, w: 10, h: 10 })
+      }
       const info = new Map()
+      const overlapsBox = (box) => placed.some((other) => box.x < other.x + other.w + 2
+        && box.x + box.w + 2 > other.x
+        && box.y < other.y + other.h + 1
+        && box.y + box.h + 1 > other.y)
+      const overlapsDot = (box) => dots.some((dot) => box.x < dot.x + dot.w
+        && box.x + box.w > dot.x
+        && box.y < dot.y + dot.h
+        && box.y + box.h > dot.y)
       const ordered = [...nodes].sort((a, b) => (positions.get(a.id)?.y ?? 0) - (positions.get(b.id)?.y ?? 0))
       for (const node of ordered) {
         const point = positions.get(node.id)
         if (!point) continue
         const boxWidth = Math.min(96, Math.max(34, String(node.label).length * 5.2))
-        const candidates = [
-          { x: point.x + 12, y: point.y - 6 },
-          { x: point.x + 12, y: point.y - 18 },
-          { x: point.x + 12, y: point.y + 6 },
-          { x: point.x - 12 - boxWidth, y: point.y - 6 },
-          { x: point.x - 12 - boxWidth, y: point.y - 18 },
-          { x: point.x - 12 - boxWidth, y: point.y + 6 },
-        ]
-        let chosen = candidates.find((candidate) => {
+        const fits = (candidate) => {
           const box = { x: candidate.x, y: candidate.y, w: boxWidth, h: 11 }
           if (box.x < 2 || box.x + box.w > width - 2) return false
           if (box.y < 2 || box.y + box.h > height - 2) return false
-          return !placed.some((other) => box.x < other.x + other.w + 2
-            && box.x + box.w + 2 > other.x
-            && box.y < other.y + other.h + 1
-            && box.y + box.h + 1 > other.y)
-        })
-        if (!chosen) chosen = candidates[0]
+          return !overlapsBox(box) && !overlapsDot(box)
+        }
+        // Right side first, then left, each with three vertical rows and four
+        // distances from the dot.
+        const candidates = []
+        for (const side of [1, -1]) {
+          for (const row of [0, -1, 1]) {
+            for (const gap of [12, 18, 25, 33]) {
+              candidates.push({ x: side > 0 ? point.x + gap : point.x - gap - boxWidth, y: point.y - 6 + row * 13 })
+            }
+          }
+        }
+        let chosen = candidates.find(fits)
+        for (let step = 1; step <= 6 && !chosen; step += 1) {
+          for (const direction of [-1, 1]) {
+            const candidate = { x: point.x + 12, y: point.y - 6 + direction * step * 13 }
+            if (fits(candidate)) {
+              chosen = candidate
+              break
+            }
+          }
+        }
+        if (!chosen) {
+          info.set(node.id, { x: point.x + 12, y: point.y + 3, hidden: true })
+          continue
+        }
         placed.push({ x: chosen.x, y: chosen.y, w: boxWidth, h: 11 })
-        info.set(node.id, { x: chosen.x, y: chosen.y + 9 })
+        info.set(node.id, { x: chosen.x, y: chosen.y + 9, hidden: false })
       }
       return info
     }
@@ -1742,6 +2045,9 @@ window.__ModuleLoader__.load({
         hoverOutRef.current = window.setTimeout(() => {
           setHovered(null)
           setTip(null)
+          // A click or double-click pins a focus ring and dims the rest of the
+          // map; leaving the dot releases it so the whole graph comes back.
+          setSelected(null)
         }, 150)
       }
 
@@ -1760,7 +2066,10 @@ window.__ModuleLoader__.load({
             window.clearTimeout(hoverOutRef.current)
             setHovered(null)
             setTip(null)
+            setSelected(null)
           },
+          // Clicking the empty canvas also releases a pinned focus ring.
+          onClick: () => setSelected(null),
           role: 'img',
           'aria-label': t('brainstorm.canvasLabel'),
         },
@@ -1833,7 +2142,7 @@ window.__ModuleLoader__.load({
                   opacity: node.status === 'parked' || node.status === 'rejected' ? 0.45 : 0.95,
                 }),
                 h('text', {
-                  className: `adw-gnode-label${animating ? ' hide' : ''}`,
+                  className: `adw-gnode-label${animating || label.hidden ? ' hide' : ''}`,
                   x: label.x - position.x,
                   y: label.y - position.y,
                 }, truncateLabel(node.label, 18)),
@@ -2943,6 +3252,21 @@ window.__ModuleLoader__.load({
       return connected
     }
 
+    /** Linear labels read `group/name`; show the group quietly and the name in colour. */
+    function labelParts(name) {
+      const text = String(name ?? '')
+      const at = text.indexOf('/')
+      if (at <= 0 || at === text.length - 1) return { prefix: null, label: text }
+      return { prefix: text.slice(0, at + 1), label: text.slice(at + 1) }
+    }
+
+    function labelAlpha(color, alpha) {
+      const value = String(color || '').replace('#', '')
+      if (!/^[0-9a-f]{6}$/i.test(value)) return null
+      const [red, green, blue] = [0, 2, 4].map((at) => parseInt(value.slice(at, at + 2), 16))
+      return `rgba(${red}, ${green}, ${blue}, ${alpha})`
+    }
+
     function BuilderPanel({ data, t, busy, bindIssue, saveCred, clearCred, saveSettings, reload }) {
       const issue = data.issue
       const linear = data.linear || {}
@@ -2999,19 +3323,29 @@ window.__ModuleLoader__.load({
             issue.team ? h('span', null, `· ${issue.team.key}`) : null,
             issue.url ? h('button', { type: 'button', className: 'adw-btn', style: { marginLeft: 'auto', height: 22 }, onClick: () => openExternal(issue.url) }, t('builder.openLinear'), h(External, { size: 10 })) : null,
           ),
-          (issue.labels || []).length > 0 ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 6 } },
-            issue.labels.map((label) =>
-              h('span', {
+          (issue.labels || []).length > 0 ? h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', marginTop: 7 } },
+            issue.labels.map((label) => {
+              const parts = labelParts(label.name)
+              const fg = labelAlpha(label.color, 1) || 'var(--dsw-alias-label-secondary)'
+              return h('span', {
                 key: label.name,
+                title: label.name,
                 style: {
+                  display: 'inline-flex',
+                  alignItems: 'baseline',
                   fontSize: 10,
-                  padding: '1px 5px',
-                  borderRadius: 4,
-                  border: `1px solid ${label.color || 'var(--dsw-alias-border-l1)'}`,
-                  color: 'var(--dsw-alias-label-secondary)',
+                  lineHeight: 1.6,
+                  padding: '0 7px',
+                  borderRadius: 999,
+                  whiteSpace: 'nowrap',
+                  background: labelAlpha(label.color, 0.14) || 'var(--dsw-alias-fill-l1)',
+                  border: `0.5px solid ${labelAlpha(label.color, 0.3) || 'var(--dsw-alias-border-l1)'}`,
                 },
-              }, label.name),
-            ),
+              },
+                parts.prefix ? h('span', { style: { opacity: 0.55, color: 'var(--dsw-alias-label-secondary)' } }, parts.prefix) : null,
+                h('span', { style: { color: fg } }, parts.label),
+              )
+            }),
           ) : null,
         ),
         issue.description ? h('div', { className: 'adw-card' },
@@ -3552,7 +3886,11 @@ window.__ModuleLoader__.load({
     /* Plugin entry                                                      */
     /* ---------------------------------------------------------------- */
 
-    const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace']
+    // `remote` carries the Host RPC the new-session screen needs to stage an agent
+    // preset on a blank Session. Only the parent is declared: the sub-service is
+    // read through `ctx.get` (see resolvePresetRpc) so a profile that does not
+    // offer it still loads this plugin instead of blocking activation.
+    const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'remote']
 
     function apply(ctx) {
       const t = ctx.locale.bind(NS)
@@ -3567,6 +3905,46 @@ window.__ModuleLoader__.load({
         return () => style.remove()
       }, 'ai-dev-workflow: styles')
 
+      // Follow the conversation that is on screen and wash it — plus the right
+      // panel — with that agent's colour. The conversation region carries the
+      // session it shows, so reconciling against it is more reliable than
+      // guessing which mounted badge is on screen. A short interval (rather than
+      // a DOM observer) makes the update independent of which mutation fires
+      // when a session is opened, closed or swapped.
+      ctx.effect(() => {
+        if (typeof document === 'undefined' || typeof window === 'undefined') return undefined
+        const tint = createRoleTint({
+          document,
+          request: (sessionId) => getJson(`/session?sessionId=${encodeURIComponent(sessionId)}`),
+          // The pickers that show a role (banner, badge, panel) read the shared
+          // polls; when the Host switches an agent in place, refresh them at once
+          // instead of waiting for the next interval.
+          onRoleChange: (sessionId) => {
+            refreshPoll(`session:${sessionId}`)
+            refreshPoll(`panel:${sessionId}`)
+          },
+        })
+        window.__adwTint = tint
+        const sync = () => {
+          void tint.sync()
+        }
+        sync()
+        const timer = window.setInterval(sync, 400)
+        document.addEventListener('visibilitychange', sync)
+        window.addEventListener('focus', sync)
+        return () => {
+          window.clearInterval(timer)
+          document.removeEventListener('visibilitychange', sync)
+          window.removeEventListener('focus', sync)
+          tint.dispose()
+          try {
+            delete window.__adwTint
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 'ai-dev-workflow: role tint')
+
       const openPanel = () => {
         try {
           ctx.sidebarRight.openTab(PANEL_KIND, { revealIfOpened: true })
@@ -3577,18 +3955,80 @@ window.__ModuleLoader__.load({
 
       const prepareRole = (sessionId, role) => postJson('/role/prepare', { sessionId, role })
       const prepareBuilder = (sessionId, issueId) => postJson('/builder/prepare', { sessionId, issueId })
-      const startRole = async (sessionId, role) => {
-        if (role === 'builder') {
-          ctx.uiWorkspace.startSession(undefined, { agentPreset: 'builder' })
-          return
+
+      /**
+       * Read the Host RPC that switches a blank session's preset — the same call
+       * the agent-preset chip beside the workspace picker makes.
+       *
+       * `ctx.get` reaches a service without declaring it, which matters twice:
+       * property access on an undeclared service throws, and declaring a service
+       * this profile does not provide would keep the whole plugin from activating.
+       * Returns null when unavailable so callers fall back to creating a session.
+       */
+      const resolvePresetRpc = () => {
+        try {
+          const service = typeof ctx.get === 'function' ? ctx.get('remote.agentPresets') : undefined
+          if (service && typeof service.select === 'function') return service
+        } catch {
+          /* not registered in this realm */
         }
-        const prepared = await prepareRole(sessionId, role)
-        if (prepared.sessionId && prepared.sessionId !== sessionId) {
-          ctx.uiWorkspace.openSession(prepared.sessionId)
-        } else if (prepared.create) {
-          ctx.uiWorkspace.startSession(undefined, { agentPreset: role })
+        try {
+          const service = ctx.remote && ctx.remote.agentPresets
+          if (service && typeof service.select === 'function') return service
+        } catch {
+          /* undeclared service */
+        }
+        return null
+      }
+
+      const selectAgentPreset = async (sessionId, role) => {
+        if (!sessionId) return false
+        const presets = resolvePresetRpc()
+        if (!presets) return false
+        try {
+          const result = await presets.select(sessionId, role)
+          return Boolean(result) && result.value === role
+        } catch {
+          return false
         }
       }
+
+      /**
+       * Decide what "start this agent" means for the current conversation: switch
+       * the blank session in place, reopen an existing one, or create a session.
+       * Split from ctx so every branch is testable.
+       */
+      const startWorkflowRole = async (options) => {
+        const { sessionId, role } = options
+        if (role === 'builder') {
+          options.createSession('builder')
+          return 'created'
+        }
+        if (await options.selectPreset(sessionId, role)) return 'selected'
+        const prepared = await options.prepare(sessionId, role)
+        if (prepared && prepared.sessionId && prepared.sessionId !== sessionId) {
+          options.openSession(prepared.sessionId)
+          return 'opened'
+        }
+        if (prepared && prepared.create) {
+          options.createSession(role)
+          return 'created'
+        }
+        return 'unchanged'
+      }
+
+      const startRole = (sessionId, role) => startWorkflowRole({
+        sessionId,
+        role,
+        selectPreset: (id, wanted) => selectAgentPreset(id, wanted),
+        prepare: (id, wanted) => prepareRole(id, wanted),
+        openSession: (id) => ctx.uiWorkspace.openSession(id),
+        createSession: (wanted) => ctx.uiWorkspace.startSession(undefined, { agentPreset: wanted }),
+      })
+      window.__adwStartWorkflowRole = startWorkflowRole
+      // Test seam: the graph layout and the tint state machine are pure enough to
+      // drive directly, and neither is reachable through a slot.
+      window.__adwTest = { createRoleTint, computeLabels }
       const saveCredential = (provider, token) => postJson('/credentials', { provider, token })
       const clearCredential = async (provider) => {
         const response = await fetch(`${API}/credentials?provider=${encodeURIComponent(provider)}`, { method: 'DELETE' })

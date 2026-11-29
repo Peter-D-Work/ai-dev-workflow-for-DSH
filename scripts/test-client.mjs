@@ -170,15 +170,56 @@ const sandboxWindow = {
     return clearTimeout(id)
   },
   open() {},
+  addEventListener() {},
+  removeEventListener() {},
   __ModuleLoader__: { load: (definition) => {
     packaged.push(definition)
   } },
 }
 const packaged = []
 
+// Minimal stand-in for the document root so the role tint can be driven.
+const htmlElement = {
+  attributes: {},
+  style: {
+    values: {},
+    setProperty(name, value) {
+      this.values[name] = String(value)
+    },
+    removeProperty(name) {
+      delete this.values[name]
+    },
+  },
+  setAttribute(name, value) {
+    this.attributes[name] = String(value)
+  },
+  getAttribute(name) {
+    return name in this.attributes ? this.attributes[name] : null
+  },
+  removeAttribute(name) {
+    delete this.attributes[name]
+  },
+}
+
+// Conversation regions the document exposes, newest first is irrelevant: one is
+// visible at a time and `getClientRects` decides which.
+let conversationNodes = []
+
+const injectedStyles = []
+
 const sandboxDocument = {
   visibilityState: 'visible',
-  head: { appendChild() {}, removeChild() {} },
+  documentElement: htmlElement,
+  body: { tagName: 'BODY' },
+  querySelectorAll(selector) {
+    return selector === '[data-conversation-content]' ? conversationNodes : []
+  },
+  head: {
+    appendChild(node) {
+      if (node && typeof node.textContent === 'string') injectedStyles.push(node.textContent)
+    },
+    removeChild() {},
+  },
   createElement() {
     return { dataset: {}, textContent: '', remove() {} }
   },
@@ -362,6 +403,82 @@ check(
   JSON.stringify(heroPills[0]?.props.style),
 )
 check('hero still shows the mode names', ['Planner', 'Architect', 'Builder'].every((name) => texts(hero.tree).join(' ').includes(name)))
+
+const refusedHero = mount(Hero, {
+  sessionId: 's1',
+  t: ctx.locale.bind('x'),
+  startRole: async () => {
+    throw new Error('the host refused the start')
+  },
+})
+const refusedPill = elements(refusedHero.tree).find((element) => element.props?.className === 'adw-hero-pill')
+refusedPill.props.onClick()
+await new Promise((resolve) => setTimeout(resolve, 5))
+check(
+  'a refused start shows its reason instead of doing nothing',
+  texts(refusedHero.tree).join(' ').includes('the host refused the start'),
+  texts(refusedHero.tree).join(' ').slice(0, 160),
+)
+
+/* --- starting an agent: switch the blank session, reopen, or create --- */
+
+const startWorkflowRole = sandboxWindow.__adwStartWorkflowRole
+check('start flow is reachable', typeof startWorkflowRole === 'function')
+check(
+  'the Host preset RPC is reached without hard-declaring it',
+  source.includes("ctx.get('remote.agentPresets')") && source.includes("'uiWorkspace', 'remote'"),
+  'a hard inject of the sub-service would stop the plugin activating on profiles without it',
+)
+
+if (typeof startWorkflowRole === 'function') {
+  const trace = []
+  const deps = (overrides = {}) => ({
+    sessionId: 'cur',
+    role: overrides.role ?? 'planner',
+    selectPreset: async (id, role) => {
+      trace.push(`select:${id}:${role}`)
+      return overrides.selected !== false
+    },
+    prepare: async (id, role) => {
+      trace.push(`prepare:${id}:${role}`)
+      return overrides.prepared ?? { sessionId: 'other', create: false }
+    },
+    openSession: (id) => trace.push(`open:${id}`),
+    createSession: (preset) => trace.push(`create:${preset}`),
+  })
+
+  trace.length = 0
+  let outcome = await startWorkflowRole(deps({ selected: true }))
+  check(
+    'a blank session takes the preset in place (no new session)',
+    outcome === 'selected' && trace.join(',') === 'select:cur:planner',
+    `${outcome} ${trace.join(',')}`,
+  )
+
+  trace.length = 0
+  outcome = await startWorkflowRole(deps({ selected: false, prepared: { sessionId: 'canonical', create: false } }))
+  check(
+    'a refused swap opens the canonical session',
+    outcome === 'opened' && trace.includes('open:canonical') && !trace.some((step) => step.startsWith('create')),
+    `${outcome} ${trace.join(',')}`,
+  )
+
+  trace.length = 0
+  outcome = await startWorkflowRole(deps({ selected: false, prepared: { sessionId: null, create: true } }))
+  check(
+    'no canonical session creates one with the preset',
+    outcome === 'created' && trace.includes('create:planner'),
+    `${outcome} ${trace.join(',')}`,
+  )
+
+  trace.length = 0
+  outcome = await startWorkflowRole(deps({ role: 'builder' }))
+  check(
+    'builder always opens a new issue-scoped session',
+    outcome === 'created' && trace.join(',') === 'create:builder',
+    `${outcome} ${trace.join(',')}`,
+  )
+}
 
 if (AgentIcon) {
   for (const [role, colour] of Object.entries(ROLE_COLOURS)) {
@@ -629,6 +746,336 @@ if (ArchitectPanelComponent) {
       check('failed credential save renders as an error', Boolean(errNode), JSON.stringify(texts(bad.tree).join(' ')))
     }
   }
+}
+
+// One rendered conversation region, as the tint controller reads it.
+function conversation(sessionId, visible = true, phase = 'active') {
+  return {
+    getAttribute: (name) => (name === 'data-conversation-session' ? sessionId : null),
+    getClientRects: () => (visible ? [{}] : []),
+    closest: (selector) => (selector === '[data-phase]'
+      ? { getAttribute: (name) => (name === 'data-phase' ? phase : null) }
+      : null),
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Role tint: the agent colour on the conversation column and panel  */
+/* ---------------------------------------------------------------- */
+
+const tint = sandboxWindow.__adwTint
+check('role tint controller is installed', Boolean(tint && typeof tint.sync === 'function'))
+
+const injectedCss = injectedStyles.join('\n')
+check(
+  'the wash covers the conversation phases',
+  injectedCss.length > 0
+    && ["[data-phase='hero']", "[data-phase='settling']", "[data-phase='active']"]
+      .every((selector) => injectedCss.includes(`html[data-adw-role] ${selector}`)),
+  'a conversation phase selector is missing',
+)
+check(
+  'the wash is applied once per region',
+  !/\[data-sidebar-right-session\][^{]*\{[^}]*linear-gradient/.test(injectedCss)
+    && !/linear-gradient[^}]*\}[^{]*\[data-sidebar-right-session\]/.test(injectedCss),
+  'the panel must not get the gradient on top of its own mixed background, or it renders two shades darker',
+)
+check(
+  'tint never targets the left sidebar',
+  !/html\[data-adw-role\][^{]*\[data-sidebar-(?!right)[a-z-]+\]/.test(injectedCss),
+  'a left-sidebar selector slipped in',
+)
+check(
+  'the wash never replaces the app background colour',
+  injectedCss.includes('linear-gradient(var(--adw-wash') && !/html\[data-adw-role\][^{]*\{[^}]*background-color/.test(injectedCss),
+  'a background-color override can make the page translucent and reveal a neighbouring pane',
+)
+check(
+  'the workflow panel stays opaque and takes the same tint',
+  /\.adw-panel \{[^}]*background:color-mix\(in srgb, var\(--dsw-alias-bg-base\), var\(--adw-tint-color, var\(--dsw-alias-bg-base\)\) var\(--adw-tint-alpha, 0%\)\)/.test(injectedCss),
+  'the panel must mix over the base, never become transparent',
+)
+
+if (tint) {
+  fetchImpl = async (url) => {
+    if (url.includes('/session?sessionId=s1')) return { status: 200, body: { id: 's1', role: 'builder' } }
+    if (url.includes('/session?sessionId=s2')) return { status: 200, body: { id: 's2', role: 'architect' } }
+    if (url.includes('/session?sessionId=s3')) return { status: 200, body: { id: 's3', role: null } }
+    return { status: 200, body: {} }
+  }
+
+  conversationNodes = [conversation('s1')]
+  await tint.sync()
+  check(
+    'a Builder conversation washes the page with the Builder colour',
+    htmlElement.attributes['data-adw-role'] === 'builder'
+      && htmlElement.style.values['--adw-tint-color'] === 'rgb(52 211 153)'
+      && htmlElement.style.values['--adw-tint-alpha'] === '3%'
+      && htmlElement.style.values['--adw-wash'] === 'rgba(52, 211, 153, 0.03)',
+    JSON.stringify({ role: htmlElement.attributes['data-adw-role'], style: htmlElement.style.values }),
+  )
+
+  conversationNodes = [conversation('s2')]
+  await tint.sync()
+  check(
+    'switching agent changes the wash',
+    htmlElement.attributes['data-adw-role'] === 'architect' && htmlElement.style.values['--adw-tint-color'] === 'rgb(245 158 11)',
+    JSON.stringify(htmlElement.style.values),
+  )
+
+  conversationNodes = [conversation('s3')]
+  await tint.sync()
+  check(
+    'a plain conversation gets no wash',
+    !('data-adw-role' in htmlElement.attributes) && !('--adw-tint-color' in htmlElement.style.values),
+    JSON.stringify({ attributes: htmlElement.attributes, style: htmlElement.style.values }),
+  )
+
+  conversationNodes = [conversation('s1', false), conversation('s2', true)]
+  await tint.sync()
+  check('only the visible conversation decides the wash', htmlElement.attributes['data-adw-role'] === 'architect', JSON.stringify(htmlElement.attributes))
+
+  let s4Calls = 0
+  fetchImpl = async (url) => {
+    if (!url.includes('sessionId=s4')) return { status: 200, body: {} }
+    s4Calls += 1
+    return s4Calls === 1
+      ? { status: 404, body: { error: { code: 'session-not-found', message: 'not live yet' } } }
+      : { status: 200, body: { id: 's4', role: 'planner' } }
+  }
+  conversationNodes = [conversation('s4')]
+  await tint.sync()
+  check(
+    'a brand-new session retries until it is live',
+    htmlElement.attributes['data-adw-role'] === 'planner' && s4Calls === 2,
+    JSON.stringify({ role: htmlElement.attributes['data-adw-role'], calls: s4Calls }),
+  )
+
+  tint.dispose()
+  check(
+    'disposing the plugin restores the base colour',
+    !('data-adw-role' in htmlElement.attributes) && !('--adw-wash' in htmlElement.style.values),
+    JSON.stringify({ attributes: htmlElement.attributes, style: htmlElement.style.values }),
+  )
+}
+
+/* ---------------------------------------------------------------- */
+/* In-place preset switch, and feature-map label layout               */
+/* ---------------------------------------------------------------- */
+
+const createTint = sandboxWindow.__adwTest && sandboxWindow.__adwTest.createRoleTint
+check('tint factory is reachable for tests', typeof createTint === 'function')
+
+if (typeof createTint === 'function') {
+  const root = {
+    attributes: {},
+    style: {
+      values: {},
+      setProperty(name, value) {
+        this.values[name] = String(value)
+      },
+      removeProperty(name) {
+        delete this.values[name]
+      },
+    },
+    setAttribute(name, value) {
+      this.attributes[name] = String(value)
+    },
+    getAttribute(name) {
+      return name in this.attributes ? this.attributes[name] : null
+    },
+    removeAttribute(name) {
+      delete this.attributes[name]
+    },
+  }
+  let roleNow = null
+  const blankTint = createTint({
+    document: { documentElement: root, querySelectorAll: sandboxDocument.querySelectorAll },
+    request: async () => ({ role: roleNow }),
+    refreshMs: 0,
+  })
+  conversationNodes = [conversation('s5', true, 'hero')]
+  await blankTint.sync()
+  check('a blank conversation with no agent stays plain', !('data-adw-role' in root.attributes), JSON.stringify(root.attributes))
+
+  roleNow = 'planner'
+  await blankTint.sync()
+  check(
+    'switching the preset in place repaints the wash',
+    root.attributes['data-adw-role'] === 'planner' && root.style.values['--adw-tint-color'] === 'rgb(34 211 238)',
+    JSON.stringify({ role: root.attributes['data-adw-role'], color: root.style.values['--adw-tint-color'] }),
+  )
+  blankTint.dispose()
+}
+
+const computeLabels = sandboxWindow.__adwTest && sandboxWindow.__adwTest.computeLabels
+check('label layout is reachable for tests', typeof computeLabels === 'function')
+
+if (typeof computeLabels === 'function') {
+  const labelWidth = (node) => Math.min(96, Math.max(34, String(node.label).length * 5.2))
+  const boxOf = (node, label) => ({ x: label.x, y: label.y - 9, w: labelWidth(node), h: 11, id: node.id })
+  const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+
+  const spread = [0, 1, 2].map((index) => ({ id: `spread-${index}`, label: `Spread node ${index}` }))
+  const spreadPositions = new Map(spread.map((node, index) => [node.id, { x: 120 + index * 220, y: 90 + index * 70 }]))
+  const spreadLabels = computeLabels(spread, spreadPositions, 800, 600)
+  check(
+    'roomy labels are all visible',
+    spread.every((node) => spreadLabels.get(node.id) && spreadLabels.get(node.id).hidden === false),
+    JSON.stringify([...spreadLabels.values()]),
+  )
+
+  const dense = Array.from({ length: 16 }, (_, index) => ({ id: `dense-${index}`, label: `Crowded node ${index}` }))
+  const densePositions = new Map(dense.map((node, index) => [node.id, { x: 300 + (index % 4) * 20, y: 200 + Math.floor(index / 4) * 16 }]))
+  const denseLabels = computeLabels(dense, densePositions, 800, 600)
+  const boxes = dense
+    .filter((node) => denseLabels.get(node.id) && denseLabels.get(node.id).hidden === false)
+    .map((node) => boxOf(node, denseLabels.get(node.id)))
+  const collisions = []
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) if (overlaps(boxes[i], boxes[j])) collisions.push(`${boxes[i].id}/${boxes[j].id}`)
+  }
+  check('crowded labels never overlap each other', collisions.length === 0, collisions.join(','))
+  const dotHits = boxes.filter((box) => [...densePositions.values()].some((point) => box.x < point.x + 5
+    && box.x + box.w > point.x - 5
+    && box.y < point.y + 5
+    && box.y + box.h > point.y - 5))
+  check('crowded labels never cover a dot', dotHits.length === 0, dotHits.map((box) => box.id).join(','))
+  check('the map still labels what fits', boxes.length >= 4, `${boxes.length} of ${dense.length} labelled`)
+}
+
+/* ---------------------------------------------------------------- */
+/* Wash fade, and Linear labels in the Builder panel                  */
+/* ---------------------------------------------------------------- */
+
+const makeRoot = () => ({
+  attributes: {},
+  style: {
+    values: {},
+    setProperty(name, value) {
+      this.values[name] = String(value)
+    },
+    removeProperty(name) {
+      delete this.values[name]
+    },
+  },
+  setAttribute(name, value) {
+    this.attributes[name] = String(value)
+  },
+  getAttribute(name) {
+    return name in this.attributes ? this.attributes[name] : null
+  },
+  removeAttribute(name) {
+    delete this.attributes[name]
+  },
+})
+
+const fadeRoot = makeRoot()
+const fadeDoc = {
+  documentElement: fadeRoot,
+  querySelectorAll: sandboxDocument.querySelectorAll,
+  defaultView: {
+    requestAnimationFrame: (callback) => setTimeout(() => callback(Date.now()), 8),
+    cancelAnimationFrame: (id) => clearTimeout(id),
+  },
+}
+const fader = createTint({
+  document: fadeDoc,
+  request: async () => ({ role: 'builder' }),
+  fadeMs: 40,
+  refreshMs: 0,
+})
+conversationNodes = [conversation('s6', true, 'active')]
+await fader.sync()
+const alphaAtStart = fadeRoot.style.values['--adw-tint-alpha']
+check('the wash starts a frame late instead of jumping', alphaAtStart !== '3%', String(alphaAtStart))
+await new Promise((resolve) => setTimeout(resolve, 200))
+check(
+  'the wash fades in to the target alpha',
+  fadeRoot.style.values['--adw-tint-alpha'] === '3%' && /rgba\(52, 211, 153, 0\.03\)/.test(String(fadeRoot.style.values['--adw-wash'])),
+  JSON.stringify(fadeRoot.style.values),
+)
+fader.dispose()
+check('disposing the fader clears the wash at once', !('data-adw-role' in fadeRoot.attributes) && !('--adw-wash' in fadeRoot.style.values))
+
+// The blank conversation is re-read on a timer so an in-place preset switch is
+// noticed; that must not restart the animation, or the page pulses non-stop.
+const steadyRoot = makeRoot()
+let steadyFrames = 0
+const steadyDoc = {
+  documentElement: steadyRoot,
+  querySelectorAll: sandboxDocument.querySelectorAll,
+  defaultView: {
+    requestAnimationFrame: (callback) => {
+      steadyFrames += 1
+      return setTimeout(() => callback(Date.now()), 8)
+    },
+    cancelAnimationFrame: (id) => clearTimeout(id),
+  },
+}
+const steady = createTint({
+  document: steadyDoc,
+  request: async () => ({ role: 'planner' }),
+  fadeMs: 40,
+  refreshMs: 0,
+})
+conversationNodes = [conversation('s7', true, 'hero')]
+await steady.sync()
+await new Promise((resolve) => setTimeout(resolve, 200))
+const framesForFirstFade = steadyFrames
+check('the first wash fades in and settles', steadyRoot.style.values['--adw-tint-alpha'] === '3%', String(steadyRoot.style.values['--adw-tint-alpha']))
+
+steadyFrames = 0
+await steady.sync()
+await steady.sync()
+await new Promise((resolve) => setTimeout(resolve, 80))
+check(
+  're-reading the same role does not restart the fade',
+  steadyFrames === 0 && steadyRoot.style.values['--adw-tint-alpha'] === '3%',
+  `${steadyFrames} frames after the first fade used ${framesForFirstFade}`,
+)
+steady.dispose()
+
+const BuilderPanel = captured.get('BuilderPanel')
+check('builder panel component was reached', Boolean(BuilderPanel))
+if (BuilderPanel) {
+  const builderView = mount(BuilderPanel, {
+    data: {
+      issue: {
+        identifier: 'PD-12',
+        title: 'Prove staging',
+        description: '## Acceptance Criteria\n- [ ] one',
+        state: { name: 'Todo', group: 'Todo', color: '#abc' },
+        priorityLabel: 'Urgent',
+        url: null,
+        labels: [{ name: 'gate/online-e2e', color: '#4EA7FC' }, { name: 'Improvement', color: null }],
+      },
+      previous: null,
+      next: null,
+      linear: { configured: true },
+    },
+    t: ctx.locale.bind('x'),
+    busy: false,
+    bindIssue: async () => {},
+    saveCred: async () => {},
+    clearCred: async () => {},
+    saveSettings: async () => {},
+    reload: async () => {},
+  })
+  const joined = texts(builderView.tree).join('|')
+  check(
+    'labels show the Linear group separately from the name',
+    joined.includes('gate/') && joined.includes('online-e2e') && !joined.includes('gate/online-e2e'),
+    joined.slice(0, 120),
+  )
+  const pill = elements(builderView.tree).find((element) => element.props?.title === 'gate/online-e2e')
+  check(
+    'labels render as a pill tinted with the label colour',
+    Boolean(pill) && pill.props.style.borderRadius === 999 && String(pill.props.style.background).includes('78, 167, 252'),
+    JSON.stringify(pill?.props?.style),
+  )
+  const plain = elements(builderView.tree).find((element) => element.props?.title === 'Improvement')
+  check('a label without a colour still renders', Boolean(plain), JSON.stringify(plain?.props?.style))
 }
 
 /* ---------------------------------------------------------------- */

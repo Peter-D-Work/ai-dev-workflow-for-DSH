@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-ai-dev-workflow",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "private": true,
   "engines": {
     "dsh": ">=0.2.0"
@@ -27,7 +27,7 @@
     "README.md"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check client.js",
+    "check": "node --check index.js && node --check client.js && node scripts/check-manifests.mjs",
     "test": "npm run check && node scripts/test-host.mjs && node scripts/test-client.mjs",
     "test:host": "node scripts/test-host.mjs",
     "test:client": "node scripts/test-client.mjs",

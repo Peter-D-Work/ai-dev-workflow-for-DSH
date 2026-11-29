@@ -994,7 +994,10 @@ async function linearRequest(query, variables = {}) {
   }
   if (!response.ok) {
     const detail = payload?.errors?.[0]?.message || (typeof payload === 'string' ? payload : '')
-    throw new WorkflowError(502, 'linear-http-error', `Linear returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
+    // A rejected request is the caller's problem, not a broken server: report it
+    // as such so the model fixes the input instead of retrying the same call.
+    const status = response.status >= 400 && response.status < 500 ? 400 : 502
+    throw new WorkflowError(status, 'linear-http-error', `Linear returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
   }
   if (Array.isArray(payload?.errors) && payload.errors.length > 0) {
     throw new WorkflowError(502, 'linear-graphql-error', payload.errors.map((item) => item.message).join('; '))
@@ -1248,13 +1251,42 @@ async function linearProjectDetailCached(projectId) {
   return cachedLinear(`project:${projectId}`, 20000, () => linearProjectDetail(projectId))
 }
 
+/**
+ * The team a new Linear project belongs to.
+ *
+ * `projectCreate` requires at least one team id, so resolve one here instead of
+ * letting Linear reject the mutation with a field-level error: an explicit key
+ * wins, then the workspace's team, then the only team this key can see. With
+ * several teams and no choice, the caller gets a message it can act on.
+ */
+async function resolveProjectTeam(settings, requestedTeamKey) {
+  const wanted = String(requestedTeamKey ?? '').trim() || String(settings?.linearTeamKey ?? '').trim()
+  if (wanted) {
+    const team = await linearTeamId(wanted)
+    if (!team) {
+      throw new WorkflowError(404, 'linear-team-not-found', `Linear team ${wanted} was not found or is not visible to this API key.`)
+    }
+    return team
+  }
+  const teams = await cachedLinear('teams', 60000, () => linearTeams())
+  if (teams.length === 1) return { id: teams[0].id, key: teams[0].key, name: teams[0].name }
+  if (teams.length === 0) {
+    throw new WorkflowError(400, 'linear-team-required', 'This API key cannot see any Linear team. Create a team in Linear before planning a project.')
+  }
+  const keys = teams.map((team) => team.key).join(', ')
+  throw new WorkflowError(
+    400,
+    'linear-team-required',
+    `Choose a Linear team before creating a project: pick one in the Architect panel, or call workflow_project with teamKey. Visible teams: ${keys}.`,
+  )
+}
+
 async function linearCreateProject(input) {
   const name = String(input?.name ?? '').trim()
   if (!name) throw new WorkflowError(400, 'project-name-required', 'A project name is required.')
-  const team = input?.teamKey ? await linearTeamId(input.teamKey) : null
-  const payload = { name: name.slice(0, 200) }
+  const team = await resolveProjectTeam(input?.settings, input?.teamKey)
+  const payload = { name: name.slice(0, 200), teamIds: [team.id] }
   if (input?.description) payload.description = String(input.description).slice(0, 4000)
-  if (team) payload.teamIds = [team.id]
   const data = await linearRequest(
     `mutation CreateProject($input: ProjectCreateInput!) {
       projectCreate(input: $input) { success project { ${PROJECT_FIELDS} } }
@@ -2017,6 +2049,7 @@ function registerWorkflowTools(ctx) {
         projectId: { type: 'string', description: 'Linear project id for op=use.' },
         name: { type: 'string', description: 'Project name for op=create.' },
         description: { type: 'string', description: 'Optional project description for op=create.' },
+        teamKey: { type: 'string', description: 'Team key for op=create, such as ENG. Defaults to the workspace team, then to the only visible team.' },
       },
       async run(args, exec) {
         requireRole(exec, ['architect'], 'workflow_project')
@@ -2057,7 +2090,8 @@ function registerWorkflowTools(ctx) {
           const project = await linearCreateProject({
             name: args.name,
             description: args.description,
-            teamKey: settings.linearTeamKey,
+            teamKey: args.teamKey || settings.linearTeamKey,
+            settings,
           })
           await withState(workspace, async (state) => {
             state.settings.linearProjectId = project.id
@@ -2351,6 +2385,7 @@ async function handleApi(ctx, req, res) {
         name: body.name,
         description: body.description,
         teamKey: body.teamKey || settings.linearTeamKey,
+        settings,
       })
       const saved = await withState(info.workspace, async (state) => {
         state.settings.linearProjectId = project.id

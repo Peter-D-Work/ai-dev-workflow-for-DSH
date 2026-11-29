@@ -31,6 +31,8 @@ delete process.env.GITHUB_TOKEN
 /* ---------------------------------------------------------------- */
 
 const httpLog = []
+// What the `teams` query answers; a test may empty it to check the guidance.
+let teamsFixture = [{ id: 'team-1', key: 'PD', name: 'Personal' }]
 const credentials = {}
 
 function linearNode(number, overrides = {}) {
@@ -80,7 +82,20 @@ globalThis.fetch = async (url, init) => {
         return ''
       }
     })()
-    if (query.includes('teams(first: 50)')) return jsonResponse({ data: { teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] } } })
+    if (query.includes('teams(first: 50)')) return jsonResponse({ data: { teams: { nodes: teamsFixture } } })
+    if (query.includes('projectCreate')) {
+      const input = JSON.parse(body).variables?.input ?? {}
+      return jsonResponse({ data: { projectCreate: { success: true, project: {
+        id: 'proj-new',
+        name: input.name,
+        description: input.description ?? '',
+        progress: 0.1,
+        state: 'planned',
+        targetDate: null,
+        url: 'https://linear.app/p/new',
+        teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] },
+      } } } })
+    }
     if (query.includes('viewer {')) return jsonResponse({ data: { viewer: { id: 'u1', name: 'Peter', email: 'p@x' } } })
     if (query.includes('projects(first:') || query.includes('Projects')) {
       return jsonResponse({ data: { projects: { nodes: [{ id: 'proj-1', name: 'Project One', progress: 0.5, state: 'planned', targetDate: null, url: 'https://linear.app/p', teams: { nodes: [{ id: 'team-1', key: 'PD', name: 'Personal' }] } }] } } })
@@ -360,6 +375,53 @@ const projectWrite = await call('/linear/project', { method: 'POST', body: { ses
 const afterProject = await stateText()
 check('POST /linear/project locks the project', projectWrite.json?.settings?.linearProjectLocked === true, JSON.stringify(projectWrite.json?.error ?? projectWrite.json?.settings))
 check('project lock persists', afterProject.includes('"linearProjectLocked": true') && afterProject.includes('proj-1'))
+
+/* ---------------------------------------------------------------- */
+/* Project creation must resolve a team itself                       */
+/* ---------------------------------------------------------------- */
+
+// Linear's projectCreate requires teamIds. With no team chosen the tool used to
+// omit the field and let Linear answer 400, so creating a project from a fresh
+// workspace could never work.
+await call('/settings', { method: 'POST', body: { sessionId: 's-std', linearTeamKey: '' } })
+const teamlessCreate = await call('/linear/project/create', { method: 'POST', body: { sessionId: 's-std', name: 'Teamless Project' } })
+check(
+  'project create falls back to the only visible team',
+  teamlessCreate.status === 200 && teamlessCreate.json?.project?.id === 'proj-new',
+  JSON.stringify(teamlessCreate.json?.error ?? teamlessCreate.json?.project),
+)
+const createInput = httpLog
+  .map((entry) => {
+    try {
+      return JSON.parse(entry.body)
+    } catch {
+      return null
+    }
+  })
+  .filter(Boolean)
+  .filter((payload) => String(payload.query).includes('projectCreate'))
+  .pop()
+check(
+  'project create always sends teamIds',
+  Boolean(createInput) && Array.isArray(createInput.variables?.input?.teamIds) && createInput.variables.input.teamIds[0] === 'team-1',
+  JSON.stringify(createInput?.variables?.input),
+)
+
+// Creating the project above recorded its team, so clear the choice again to
+// exercise the "no team, none visible" path.
+await call('/settings', { method: 'POST', body: { sessionId: 's-std', linearTeamKey: '' } })
+teamsFixture = []
+await call('/credentials', { method: 'POST', body: { provider: 'linear', token: 'lin_api_smoke' } })
+const noTeam = await call('/linear/project/create', { method: 'POST', body: { sessionId: 's-std', name: 'No Team' } })
+check(
+  'project create explains a missing team instead of echoing Linear',
+  noTeam.status === 400 && noTeam.json?.error?.code === 'linear-team-required',
+  JSON.stringify(noTeam.json),
+)
+
+teamsFixture = [{ id: 'team-1', key: 'PD', name: 'Personal' }]
+await call('/credentials', { method: 'POST', body: { provider: 'linear', token: 'lin_api_smoke' } })
+await call('/settings', { method: 'POST', body: { sessionId: 's-std', linearTeamKey: 'PD' } })
 
 const brainstorm = tools.get('workflow_brainstorm')
 const plannerExec = { agent: { session: sessions.get('s-plan') } }

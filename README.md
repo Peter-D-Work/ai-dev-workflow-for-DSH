@@ -89,6 +89,13 @@ Clicking the badge opens the workflow menu: open/start Planner, open/start
 Architect, open an existing Builder, create a new Builder from a Linear issue,
 or open the side panel.
 
+The conversation column and the right panel are washed with the current agent's
+colour at 3%, so a switch of agent is visible without reading the badge. The wash
+is a translucent layer painted *over* the theme's own background, and switching
+agents fades the old colour out and the new one in over about 0.4s. Sessions
+outside the workflow show the plain background, and the left sidebar is never
+tinted.
+
 ### Builder: issue-scoped
 
 Create a Builder from the workflow menu and pick a Linear issue. The Host
@@ -339,6 +346,13 @@ Node 18+, never touch the installed profile or real `.dsh` state, and print
 - GitHub credentials resolve in this order: saved credential, `GITHUB_TOKEN`,
   `gh auth token`, git credential helper. The panel shows which source is in
   use.
+- The page wash keys on DSH's own region marker: the conversation root's
+  `data-phase`. A future DSH release that renames it makes the wash stop
+  applying; it cannot break the page. The conversation keeps its own opaque
+  background colour and only gains a translucent layer, so the wash can never
+  make a pane see-through. The workflow panel paints its own opaque background
+  mixed from the theme colour, which is why the panel is tinted once rather than
+  through a second layer on the panel element.
 - One Planner/Architect per workspace is enforced by the first binding and the
   menu/launcher; a manually created second preset session is possible, but the
   menu keeps pointing at the canonical one.
