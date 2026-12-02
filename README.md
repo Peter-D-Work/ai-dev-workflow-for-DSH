@@ -131,7 +131,7 @@ and links the ones that relate.
 The map is stored per Planner session under the workspace state file, so it
 survives restarts but belongs to that Planner.
 
-### v0.2.5_DEV: readable map at scale
+### v0.2.5-dev: readable map at scale
 
 The demo build keeps the same node/edge data (state version 2, no migration) but
 changes how the map is laid out and drawn:
@@ -179,7 +179,7 @@ changes how the map is laid out and drawn:
 - **Restore.** The Host keeps one previous map revision per Planner session
   (`brainstormHistory`, additive state). If a reset or a bad merge loses points,
   **Restore previous** in the panel swaps it back; pressing it again redoes.
-- The panel footer shows `v0.2.5_DEV` so the build under test is unambiguous.
+- The panel footer shows `v0.2.5-dev` so the build under test is unambiguous.
 
 ### Architect: Git and Linear tabs
 

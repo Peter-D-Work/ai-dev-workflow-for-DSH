@@ -1154,7 +1154,7 @@ if (typeof BrainstormPanel === 'function') {
   const mapBody = mount(BrainstormPanel, { sessionId: 's-plan-1', data: plannerPanel, t: ctx.locale.bind('x') })
   await new Promise((resolve) => setTimeout(resolve, 20))
   const plannerText = texts(mapBody.tree).join(' ')
-  check('the planner map renders under the demo build', plannerText.includes('v0.2.5_DEV'), plannerText.slice(0, 160))
+  check('the planner map renders under the demo build', plannerText.includes('v0.2.5-dev'), plannerText.slice(0, 160))
   const groupOptions = elements(mapBody.tree)
     .filter((element) => element.type && element.type.name === 'Segmented')
     .map((element) => (element.props.options || []).map((option) => option.value))

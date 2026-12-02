@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile)
 
 const API_PREFIX = '/workflow/api'
 const STATE_VERSION = 2
-const PLUGIN_VERSION = '0.2.5_DEV'
+const PLUGIN_VERSION = '0.2.5-dev'
 const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 const ROLES = new Set(['planner', 'architect', 'builder', 'reviewer', 'viewer'])
 const ROLE_LABEL = {
