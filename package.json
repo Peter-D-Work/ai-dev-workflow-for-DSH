@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-ai-dev-workflow",
-  "version": "0.2.4",
+  "version": "0.2.5_DEV",
   "private": true,
   "engines": {
     "dsh": ">=0.2.0"

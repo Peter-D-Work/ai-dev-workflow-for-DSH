@@ -169,6 +169,29 @@ const sandboxWindow = {
   clearTimeout(id) {
     return clearTimeout(id)
   },
+  requestAnimationFrame(fn) {
+    return setTimeout(() => fn(Date.now()), 4)
+  },
+  cancelAnimationFrame(id) {
+    clearTimeout(id)
+  },
+  localStorage: (() => {
+    const store = new Map()
+    return {
+      getItem(key) {
+        return store.has(String(key)) ? store.get(String(key)) : null
+      },
+      setItem(key, value) {
+        store.set(String(key), String(value))
+      },
+      removeItem(key) {
+        store.delete(String(key))
+      },
+      clear() {
+        store.clear()
+      },
+    }
+  })(),
   open() {},
   addEventListener() {},
   removeEventListener() {},
@@ -259,6 +282,8 @@ function dispatchVisibility() {
 const source = await readFile(join(REPO, 'client.js'), 'utf8')
 const sandbox = {
   window: sandboxWindow,
+  requestAnimationFrame: sandboxWindow.requestAnimationFrame,
+  cancelAnimationFrame: sandboxWindow.cancelAnimationFrame,
   document: sandboxDocument,
   fetch: globalThis.fetch,
   console,
@@ -910,10 +935,64 @@ if (typeof createTint === 'function') {
 
 const computeLabels = sandboxWindow.__adwTest && sandboxWindow.__adwTest.computeLabels
 check('label layout is reachable for tests', typeof computeLabels === 'function')
+const measureLabelWidth = sandboxWindow.__adwTest && sandboxWindow.__adwTest.measureLabelWidth
+const computeRelationLayout = sandboxWindow.__adwTest && sandboxWindow.__adwTest.computeRelationLayout
+const lodForScale = sandboxWindow.__adwTest && sandboxWindow.__adwTest.lodForScale
+const groupAnchors = sandboxWindow.__adwTest && sandboxWindow.__adwTest.groupAnchors
+check('label measurement is reachable for tests', typeof measureLabelWidth === 'function')
+
+if (typeof measureLabelWidth === 'function') {
+  const cjk = measureLabelWidth('受控词表与维度')
+  const latin = measureLabelWidth('Add issue')
+  check(
+    'a CJK label reserves about one em per glyph',
+    cjk >= 7 * 10 && cjk / 7 > (latin / 9) * 1.4,
+    `cjk ${cjk}px, latin ${latin}px`,
+  )
+}
+
+if (typeof lodForScale === 'function') {
+  check(
+    'the map has overview, standard and detail tiers',
+    lodForScale(0.7) === 'overview' && lodForScale(1) === 'standard' && lodForScale(1.4) === 'detail',
+    JSON.stringify([lodForScale(0.7), lodForScale(1), lodForScale(1.4)]),
+  )
+  check(
+    'tier changes have hysteresis',
+    lodForScale(0.9, 'overview') === 'overview' && lodForScale(0.95, 'overview') === 'standard',
+    JSON.stringify([lodForScale(0.9, 'overview'), lodForScale(0.95, 'overview')]),
+  )
+}
+
+if (typeof groupAnchors === 'function') {
+  const counts = new Map([['idea', 7], ['requirement', 2], ['decision', 2], ['constraint', 2]])
+  const four = groupAnchors(['idea', 'requirement', 'decision', 'constraint'], 502, 360, counts)
+  const hub = four.get('idea')
+  const orbit = ['requirement', 'decision', 'constraint'].map((key) => four.get(key))
+  check(
+    'the largest group holds the centre',
+    four.size === 4 && Math.round(hub.x) === 251 && Math.round(hub.y) === 180,
+    JSON.stringify([...four.entries()]),
+  )
+  check(
+    'smaller groups orbit the centre',
+    orbit.every((point) => Math.hypot(point.x - hub.x, point.y - hub.y) > 80),
+    JSON.stringify(orbit),
+  )
+  const twoCounts = new Map([['idea', 1], ['decision', 3]])
+  const two = groupAnchors(['idea', 'decision'], 502, 360, twoCounts)
+  check(
+    'the larger of two groups takes the centre',
+    Math.round(two.get('decision').x) === 251
+      && Math.hypot(two.get('idea').x - 251, two.get('idea').y - 180) > 80,
+    JSON.stringify([...two.entries()]),
+  )
+}
 
 if (typeof computeLabels === 'function') {
-  const labelWidth = (node) => Math.min(96, Math.max(34, String(node.label).length * 5.2))
-  const boxOf = (node, label) => ({ x: label.x, y: label.y - 9, w: labelWidth(node), h: 11, id: node.id })
+  const truncateForTest = (label) => (String(label).length > 18 ? `${String(label).slice(0, 17)}…` : String(label))
+  const labelWidth = (node) => Math.min(188, Math.max(28, measureLabelWidth(truncateForTest(node.label)) + 2))
+  const boxOf = (node, label) => ({ x: label.x, y: label.y - 9, w: labelWidth(node), h: 12.5, id: node.id })
   const overlaps = (a, b) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 
   const spread = [0, 1, 2].map((index) => ({ id: `spread-${index}`, label: `Spread node ${index}` }))
@@ -942,6 +1021,232 @@ if (typeof computeLabels === 'function') {
     && box.y + box.h > point.y - 5))
   check('crowded labels never cover a dot', dotHits.length === 0, dotHits.map((box) => box.id).join(','))
   check('the map still labels what fits', boxes.length >= 4, `${boxes.length} of ${dense.length} labelled`)
+
+  const legacyNodes = [
+    { id: 'L1', label: '旧决策节点', summary: 'legacy', kind: 'decision', status: 'decided', priority: 'now', tags: ['a'], turn: 2 },
+    { id: 'L2', label: '旧需求节点', summary: 'legacy', kind: 'requirement', status: 'open', priority: null, tags: [], turn: 3 },
+    { id: 'L3', label: '旧问题节点', summary: 'legacy', kind: 'question', status: 'open', priority: 'later', tags: ['b'], turn: 3 },
+  ]
+  const legacyEdges = [
+    { from: 'L1', to: 'L2', kind: 'relates' },
+    { from: 'L2', to: 'L3', kind: 'derives' },
+  ]
+  const legacyDegree = new Map(legacyNodes.map((node) => [node.id, 0]))
+  for (const edge of legacyEdges) {
+    legacyDegree.set(edge.from, (legacyDegree.get(edge.from) ?? 0) + 1)
+    legacyDegree.set(edge.to, (legacyDegree.get(edge.to) ?? 0) + 1)
+  }
+  const legacyWidths = new Map(legacyNodes.map((node) => [node.id, measureLabelWidth(node.label)]))
+  const legacyPositions = computeRelationLayout(legacyNodes, legacyEdges, 420, 470, {
+    groupBy: 'kind', labeled: new Set(legacyNodes.map((node) => node.id)), widths: legacyWidths, degree: legacyDegree,
+  })
+  check('a v0.2.4 map redraws after the upgrade', legacyPositions.size === 3, String(legacyPositions.size))
+  const legacyLabels = computeLabels(legacyNodes, legacyPositions, 420, 470, {
+    labeled: new Set(legacyNodes.map((node) => node.id)),
+    degree: legacyDegree,
+    priority: new Map(legacyNodes.map((node) => [node.id, legacyDegree.get(node.id) ?? 0])),
+  })
+  check(
+    'the redraw places labels for the old nodes',
+    [...legacyLabels.values()].filter((label) => !label.hidden).length >= 2,
+    JSON.stringify([...legacyLabels.values()]),
+  )
+
+  const many = Array.from({ length: 60 }, (_, index) => ({
+    id: `m-${String(index).padStart(2, '0')}`,
+    label: `功能点 ${index} 的数据同步与校验`,
+    kind: ['idea', 'decision', 'requirement', 'constraint', 'question', 'out-of-scope'][index % 6],
+    status: index % 3 === 0 ? 'decided' : 'open',
+    turn: Math.floor(index / 6),
+  }))
+  const manyEdges = many.slice(1).map((node, index) => ({ from: many[index].id, to: node.id, kind: 'relates' }))
+  const manyDegree = new Map(many.map((node, index) => [node.id, index === 0 || index === many.length - 1 ? 1 : 2]))
+  const manyPriority = new Map(many.map((node, index) => [node.id, (index % 5) * 3 + (index % 2)]))
+  const manyLabeled = new Set([...many]
+    .sort((a, b) => ((manyPriority.get(b.id) ?? 0) - (manyPriority.get(a.id) ?? 0)) || (a.id < b.id ? -1 : 1))
+    .slice(0, 24)
+    .map((node) => node.id))
+  const manyWidths = new Map(many.map((node) => [node.id, measureLabelWidth(truncateForTest(node.label))]))
+  const manyPositions = computeRelationLayout(many, manyEdges, 420, 470, {
+    groupBy: 'kind', labeled: manyLabeled, widths: manyWidths, degree: manyDegree,
+  })
+  check('a sixty-node layout is complete', manyPositions.size === 60, String(manyPositions.size))
+  const closest = []
+  const manyPoints = [...manyPositions.values()]
+  for (let i = 0; i < manyPoints.length; i += 1) {
+    for (let j = i + 1; j < manyPoints.length; j += 1) {
+      const gap = Math.hypot(manyPoints[i].x - manyPoints[j].x, manyPoints[i].y - manyPoints[j].y)
+      if (gap < 20) closest.push(`${i}/${j}:${gap.toFixed(1)}@${manyPoints[i].x.toFixed(0)},${manyPoints[i].y.toFixed(0)}`)
+    }
+  }
+  check('sixty nodes keep their dots apart', closest.length === 0, closest.slice(0, 6).join(','))
+  const manyLabels = computeLabels(many, manyPositions, 420, 470, {
+    labeled: manyLabeled, degree: manyDegree, priority: manyPriority,
+  })
+  const manyBoxes = many
+    .filter((node) => manyLabels.get(node.id) && manyLabels.get(node.id).hidden === false)
+    .map((node) => boxOf(node, manyLabels.get(node.id)))
+  const manyOverlaps = []
+  for (let i = 0; i < manyBoxes.length; i += 1) {
+    for (let j = i + 1; j < manyBoxes.length; j += 1) {
+      if (overlaps(manyBoxes[i], manyBoxes[j])) manyOverlaps.push(`${manyBoxes[i].id}/${manyBoxes[j].id}`)
+    }
+  }
+  check('a dense Chinese map never overlaps labels', manyOverlaps.length === 0, manyOverlaps.slice(0, 6).join(','))
+  check('a dense map still shows a readable label budget', manyBoxes.length >= 8, `${manyBoxes.length} of ${manyLabeled.size} reserved`)
+
+  const repeat = computeRelationLayout(many, manyEdges, 420, 470, {
+    groupBy: 'kind', labeled: manyLabeled, widths: manyWidths, degree: manyDegree,
+  })
+  check(
+    'the layout is deterministic across calls',
+    many.every((node) => Math.abs(manyPositions.get(node.id).x - repeat.get(node.id).x) < 1e-6
+      && Math.abs(manyPositions.get(node.id).y - repeat.get(node.id).y) < 1e-6),
+  )
+}
+
+/* ---------------------------------------------------------------- */
+/* Planner panel: grouping controls, version mark and restore        */
+/* ---------------------------------------------------------------- */
+
+const plannerPanel = {
+  sessionId: 's-plan-1',
+  role: 'planner',
+  roleLabel: 'Planner',
+  preset: 'planner',
+  workspace: REPO,
+  cwd: REPO,
+  workspaceName: 'repo',
+  isRoot: true,
+  roles: { planner: 's-plan-1', architect: null, builders: [] },
+  settings: {},
+  providers: { linear: { configured: true }, github: { configured: false } },
+  kind: 'planner',
+  brainstorm: {
+    nodes: [
+      { id: 'n1', label: '受控词表与维度', kind: 'requirement', status: 'open', turn: 1 },
+      { id: 'n2', label: '采集端形态未定', kind: 'question', status: 'open', turn: 2 },
+      { id: 'n3', label: '默认生成抽取纠错', kind: 'decision', status: 'decided', turn: 2 },
+    ],
+    edges: [{ from: 'n1', to: 'n2', kind: 'relates' }],
+    revision: 3,
+    updatedAt: Date.now(),
+  },
+}
+
+fetchImpl = async (url) => {
+  if (url.includes('/panel?sessionId=s-plan-1')) return { status: 200, body: plannerPanel }
+  if (url.includes('/brainstorm?sessionId=s-plan-1')) return { status: 200, body: { ...plannerPanel.brainstorm, hasSnapshot: true } }
+  return { status: 200, body: {} }
+}
+
+const plannerBody = mount(PanelBody, {
+  sessionId: 's-plan-1',
+  t: ctx.locale.bind('x'),
+  saveCredential: async () => {},
+  clearCredential: async () => {},
+})
+await new Promise((resolve) => setTimeout(resolve, 20))
+const BrainstormPanel = captured.get('BrainstormPanel')
+check('the planner panel was reached', typeof BrainstormPanel === 'function')
+
+if (typeof BrainstormPanel === 'function') {
+  const mapBody = mount(BrainstormPanel, { sessionId: 's-plan-1', data: plannerPanel, t: ctx.locale.bind('x') })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  const plannerText = texts(mapBody.tree).join(' ')
+  check('the planner map renders under the demo build', plannerText.includes('v0.2.5_DEV'), plannerText.slice(0, 160))
+  const groupOptions = elements(mapBody.tree)
+    .filter((element) => element.type && element.type.name === 'Segmented')
+    .map((element) => (element.props.options || []).map((option) => option.value))
+    .find((values) => values.includes('kind'))
+  check(
+    'the planner map offers kind, turn and free grouping',
+    Array.isArray(groupOptions) && ['kind', 'turn', 'none'].every((value) => groupOptions.includes(value)),
+    JSON.stringify(groupOptions),
+  )
+  check('the planner map offers restore when a snapshot exists', plannerText.includes('brainstorm.restore'))
+}
+
+/* ---------------------------------------------------------------- */
+/* Graph interactions: collapse, expand, pin                         */
+/* ---------------------------------------------------------------- */
+
+const RelationGraph = captured.get('RelationGraph')
+check('the relation graph was reached', typeof RelationGraph === 'function')
+
+if (typeof RelationGraph === 'function') {
+  const graphNodes = [
+    { id: 'g1', label: '第一范围用途', kind: 'decision', status: 'open', turn: 1 },
+    { id: 'g2', label: '服务对象与用途', kind: 'decision', status: 'open', turn: 1 },
+    { id: 'g4', label: '决策记录', kind: 'decision', status: 'open', turn: 1 },
+    { id: 'g3', label: '内容来源', kind: 'requirement', status: 'open', turn: 2 },
+  ]
+  const graphEdges = [
+    { from: 'g1', to: 'g2', kind: 'relates' },
+    { from: 'g2', to: 'g3', kind: 'relates' },
+    { from: 'g1', to: 'g4', kind: 'relates' },
+  ]
+  const graph = mount(RelationGraph, {
+    sessionId: 's-graph-test',
+    nodes: graphNodes,
+    edges: graphEdges,
+    allIds: graphNodes.map((node) => node.id).join('|'),
+    groupBy: 'kind',
+    t: ctx.locale.bind('x'),
+    onLocate: () => {},
+  })
+  await new Promise((resolve) => setTimeout(resolve, 900))
+
+  const byClass = (name) => elements(graph.tree).filter((element) => (
+    typeof element.props?.className === 'string' && element.props.className.split(' ').includes(name)
+  ))
+  const byClassPart = (part) => elements(graph.tree).filter((element) => (
+    typeof element.props?.className === 'string' && element.props.className.includes(part)
+  ))
+  const nodeCount = () => elements(graph.tree).filter((element) => (
+    element.props?.role === 'button'
+    && typeof element.props?.className === 'string'
+    && element.props.className.startsWith('adw-gnode')
+  )).length
+
+  check('the graph renders its nodes', nodeCount() === 4, String(nodeCount()))
+  check('the graph renders one chip per group', byClass('adw-group-chip').length === 2, String(byClass('adw-group-chip').length))
+  check('a multi-node group gets a soft hull', byClass('adw-hull').length === 1, String(byClass('adw-hull').length))
+
+  byClass('adw-group-chip')[0].props.onClick({ stopPropagation() {} })
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  const foldedChip = () => byClass('adw-group-chip').find((element) => element.props.className.split(' ').includes('collapsed'))
+  check('collapsing a group hides its members', nodeCount() < 3, String(nodeCount()))
+  check('collapsing a group marks its chip', Boolean(foldedChip()), String(byClass('adw-group-chip').length))
+  check('the folded hull leaves the map', byClass('adw-hull').length === 0, String(byClass('adw-hull').length))
+  check('a collapsed map offers expand all', byClass('adw-group-expand').length === 1, String(byClass('adw-group-expand').length))
+
+  foldedChip().props.onClick({ stopPropagation() {} })
+  await new Promise((resolve) => setTimeout(resolve, 900))
+  check(
+    'clicking the folded chip restores the group',
+    nodeCount() === 4 && byClass('adw-hull').length === 1,
+    `${nodeCount()} nodes`,
+  )
+
+  byClass('adw-gnode')[0].props.onClick({ stopPropagation() {} })
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  const pinButton = byClassPart('adw-pin-btn')[0]
+  check('focusing a node opens the pin action', Boolean(pinButton))
+
+  if (pinButton) {
+    pinButton.props.onClick({ stopPropagation() {} })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const pinnedLabel = byClassPart('pinned')[0]
+    check('pinning marks the label', Boolean(pinnedLabel), pinnedLabel?.props?.className)
+    const counter = elements(graph.tree).find((element) => element.props?.className === 'adw-pin-count')
+    check('the pin counter is shown', Boolean(counter) && texts(counter).join('') === '1/12', JSON.stringify(texts(counter)))
+
+    const unpinButton = byClassPart('adw-pin-btn')[0]
+    unpinButton.props.onClick({ stopPropagation() {} })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    check('unpinning removes the mark', byClassPart('pinned').length === 0)
+  }
 }
 
 /* ---------------------------------------------------------------- */

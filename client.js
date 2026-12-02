@@ -39,6 +39,9 @@ window.__ModuleLoader__.load({
     /** How much of the agent colour is mixed into the page background, in percent. */
     const ROLE_TINT_ALPHA = 3
 
+    /** Demo build marker, shown in the Planner map footer. */
+    const PLUGIN_VERSION = '0.2.5_DEV'
+
     /**
      * Agent glyphs, verbatim from `icons/*.svg` (regenerate with `npm run icons`).
      * They are not square (86x67, 86x66, 85x66) and are filled with one flat
@@ -266,9 +269,41 @@ window.__ModuleLoader__.load({
       .adw-graph-wrap { border:0; border-radius:0; background:transparent; overflow:visible; }
       .adw-graph-svg { cursor:grab; }
       .adw-graph-svg:active { cursor:grabbing; }
-      .adw-gedge { stroke:var(--dsw-alias-border-l3); stroke-width:.9; opacity:.26; }
-      .adw-gedge.blocks { stroke-dasharray:3 3; opacity:.42; }
-      .adw-gedge.contradicts { stroke-dasharray:2 3; opacity:.5; }
+      .adw-gedge { stroke:var(--dsw-alias-border-l3); stroke-width:1.05; opacity:.4; }
+      .adw-gedge.blocks { stroke-dasharray:3 3; opacity:.5; }
+      .adw-gedge.contradicts { stroke-dasharray:2 3; opacity:.58; }
+      .adw-gedge.cross { opacity:.16; }
+      .adw-gedge { pointer-events:none; }
+      .adw-gedge.dim { opacity:.05; }
+      .adw-gedge.lit { opacity:.8; }
+      .adw-hull { fill-opacity:.05; stroke-opacity:.22; stroke-width:.8; }
+      .adw-hull.hub { fill-opacity:.075; stroke-opacity:.3; }
+      .adw-orbit { fill:none; stroke:var(--dsw-alias-border-l2); stroke-width:.7; stroke-dasharray:2 6; opacity:.45; }
+      .adw-halo { pointer-events:none; }
+      .adw-label-bg { pointer-events:none; }
+      .adw-label-bg.hide { opacity:0; }
+      .adw-gnode.focus-dim { opacity:.12; }
+      .adw-gnode-label.pinned { opacity:1; font-weight:600; }
+      .adw-pin-ring { stroke:var(--dsw-alias-label-primary); opacity:.55; }
+      .adw-graph-head { flex:none; display:flex; flex-wrap:wrap; gap:4px; padding:0 0 7px; }
+      .adw-group-chip { display:inline-flex; align-items:center; gap:5px; height:22px; padding:0 7px; border:0; border-radius:999px; background:var(--dsw-alias-bg-layer-2); color:var(--dsw-alias-label-secondary); font:inherit; font-size:10.5px; cursor:pointer; }
+      .adw-group-chip:hover { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-interactive-bg-hover); }
+      .adw-group-chip.collapsed { color:var(--dsw-alias-label-tertiary); background:transparent; box-shadow:inset 0 0 0 0.5px var(--dsw-alias-border-l1); }
+      .adw-group-dot { width:6px; height:6px; border-radius:50%; flex:none; opacity:.9; }
+      .adw-group-chip.collapsed .adw-group-dot { opacity:.4; }
+      .adw-group-chip-name { max-width:86px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+      .adw-group-chip-count { color:var(--dsw-alias-label-tertiary); font-variant-numeric:tabular-nums; }
+      .adw-group-chevron { stroke:currentColor; stroke-width:1.2; stroke-linecap:round; stroke-linejoin:round; opacity:.65; flex:none; }
+      .adw-group-expand { color:var(--dsw-alias-label-tertiary); background:transparent; }
+      .adw-group-expand:hover { color:var(--dsw-alias-label-primary); }
+      .adw-graph-empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; padding:24px; text-align:center; color:var(--dsw-alias-label-tertiary); font-size:11px; pointer-events:none; }
+      .adw-focusbar { position:absolute; left:8px; bottom:8px; z-index:16; display:flex; align-items:center; gap:3px; max-width:calc(100% - 92px); padding:4px; border-radius:10px; background:var(--dsw-alias-bg-layer-2); box-shadow:0 8px 20px rgba(0,0,0,.18); }
+      .adw-focusbar-name { flex:1 1 auto; min-width:0; max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; font-weight:600; color:var(--dsw-alias-label-primary); padding:0 4px; }
+      .adw-focusbar .adw-btn { height:22px; font-size:10.5px; padding:0 6px; }
+      .adw-focusbar .adw-btn:disabled { opacity:.45; cursor:not-allowed; }
+      .adw-pin-btn.active { color:var(--dsw-alias-label-primary); background:var(--dsw-alias-bg-layer-3); }
+      .adw-pin-count { font-size:9.5px; color:var(--dsw-alias-label-tertiary); padding:0 2px; }
+      .adw-gnode-label { opacity:.8; }
       .adw-gnode-dot { transform-box:fill-box; transform-origin:center; transition:transform .26s cubic-bezier(.34,1.56,.64,1), opacity .16s ease, filter .16s ease; }
       .adw-gnode:hover .adw-gnode-dot { opacity:1; filter:brightness(1.2); transform:scale(1.6); }
       .adw-gnode-label { fill:var(--dsw-alias-label-secondary); font-size:8.4px; opacity:.62; pointer-events:none; }
@@ -1576,6 +1611,134 @@ window.__ModuleLoader__.load({
       return value.length > max ? `${value.slice(0, max - 1)}…` : value
     }
 
+    /**
+     * Label metrics.
+     *
+     * The old box estimate assumed a ~5px advance per character, but a
+     * full-width CJK glyph is about one em (10.5px), so a Chinese label painted
+     * roughly twice the width it reserved and overlapped its neighbours. Measure
+     * the real string once per label; without a canvas (the browserless test
+     * runtime) fall back to a character-class estimate.
+     */
+    const LABEL_FONT_SIZE = 10.5
+    const LABEL_LINE = 12.5
+    const LABEL_GAP = 9
+
+    function isFullWidth(code) {
+      return (code >= 0x1100 && code <= 0x115f)
+        || (code >= 0x2e80 && code <= 0xa4cf)
+        || (code >= 0xac00 && code <= 0xd7a3)
+        || (code >= 0xf900 && code <= 0xfaff)
+        || (code >= 0xfe30 && code <= 0xfe4f)
+        || (code >= 0xff00 && code <= 0xff60)
+        || (code >= 0xffe0 && code <= 0xffe6)
+    }
+
+    function estimateLabelWidth(text, fontSize = LABEL_FONT_SIZE) {
+      let width = 0
+      for (const char of String(text ?? '')) {
+        width += isFullWidth(char.codePointAt(0)) ? fontSize : fontSize * 0.56
+      }
+      return Math.ceil(width)
+    }
+
+    const labelWidthCache = new Map()
+    let measureContext = null
+
+    function measureLabelWidth(text, fontSize = LABEL_FONT_SIZE) {
+      const key = `${fontSize}:${text}`
+      const cached = labelWidthCache.get(key)
+      if (cached !== undefined) return cached
+      let width = 0
+      try {
+        if (measureContext === null) {
+          const canvas = typeof document !== 'undefined' && typeof document.createElement === 'function'
+            ? document.createElement('canvas')
+            : null
+          measureContext = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : false
+        }
+        if (measureContext) {
+          measureContext.font = `500 ${fontSize}px "Segoe UI", system-ui, -apple-system, sans-serif`
+          width = measureContext.measureText(String(text ?? '')).width
+        }
+      } catch {
+        width = 0
+      }
+      if (!width || !Number.isFinite(width)) width = estimateLabelWidth(text, fontSize)
+      const value = Math.ceil(width) + 2
+      if (labelWidthCache.size > 2000) labelWidthCache.clear()
+      labelWidthCache.set(key, value)
+      return value
+    }
+
+    function groupKeyOf(node, groupBy) {
+      if (groupBy === 'turn') return `turn:${node.turn ?? 0}`
+      if (groupBy === 'kind') return node.kind || 'idea'
+      return 'all'
+    }
+
+    function groupLabelOf(key, t) {
+      if (key === 'all') return t('brainstorm.groupFree')
+      if (key.startsWith('turn:')) return t('brainstorm.turn', { turn: key.slice(5) })
+      return t(`brainstorm.kind.${key}`)
+    }
+
+    function groupColorOf(key) {
+      if (key.startsWith('turn:')) return '#7c8aa0'
+      return kindColor(key)
+    }
+
+    function groupSortKey(key) {
+      if (key === 'all') return 0
+      if (key.startsWith('turn:')) return 1000 + Number(key.slice(5))
+      const index = KIND_ORDER.indexOf(key)
+      return index >= 0 ? index : 99
+    }
+
+    /**
+     * Constellation anchors: the largest group holds the centre, the others
+     * orbit it on an ellipse. This gives the big cluster the room it needs and
+     * reads as one hub with satellites instead of a grid of boxes.
+     */
+    function groupAnchors(groupKeys, width, height, counts) {
+      const anchors = new Map()
+      const keys = [...groupKeys]
+      if (keys.length === 0) return anchors
+      keys.sort((a, b) => ((counts?.get(b) ?? 1) - (counts?.get(a) ?? 1)) || (groupSortKey(a) - groupSortKey(b)))
+      const cx = width / 2
+      const cy = height / 2
+      anchors.set(keys[0], { x: cx, y: cy, w: width, h: height })
+      const satellites = keys.slice(1)
+      const rx = Math.min(width * 0.37, 190)
+      const ry = Math.min(height * 0.31, 102)
+      satellites.forEach((key, index) => {
+        const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(satellites.length, 1)
+        anchors.set(key, {
+          x: Math.max(30, Math.min(width - 30, cx + Math.cos(angle) * rx)),
+          y: Math.max(24, Math.min(height - 24, cy + Math.sin(angle) * ry)),
+        })
+      })
+      return anchors
+    }
+
+    /**
+     * Semantic zoom tiers. The thresholds have a small hysteresis band so a
+     * two-finger wheel resting near a boundary does not strobe labels on/off.
+     */
+    const LOD_OVERVIEW = 0.88
+    const LOD_DETAIL = 1.22
+
+    function lodForScale(scale, previous) {
+      if (previous === 'overview') return scale > LOD_OVERVIEW + 0.06 ? 'standard' : 'overview'
+      if (previous === 'detail') return scale < LOD_DETAIL - 0.06 ? 'standard' : 'detail'
+      if (previous === 'standard') {
+        if (scale < LOD_OVERVIEW - 0.04) return 'overview'
+        if (scale > LOD_DETAIL + 0.06) return 'detail'
+        return 'standard'
+      }
+      return scale <= LOD_OVERVIEW ? 'overview' : scale >= LOD_DETAIL ? 'detail' : 'standard'
+    }
+
     function nodeDegree(nodes, edges) {
       const degree = new Map(nodes.map((node) => [node.id, 0]))
       for (const edge of edges) {
@@ -1595,37 +1758,105 @@ window.__ModuleLoader__.load({
       return Math.abs(hash)
     }
 
+    function convexHull(points) {
+      if (points.length <= 2) return points.slice()
+      const sorted = [...points].sort((a, b) => (a.x - b.x) || (a.y - b.y))
+      const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+      const lower = []
+      for (const point of sorted) {
+        while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], point) <= 0) lower.pop()
+        lower.push(point)
+      }
+      const upper = []
+      for (let index = sorted.length - 1; index >= 0; index -= 1) {
+        const point = sorted[index]
+        while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], point) <= 0) upper.pop()
+        upper.push(point)
+      }
+      lower.pop()
+      upper.pop()
+      return lower.concat(upper)
+    }
+
+    function smoothClosedPath(points) {
+      if (points.length < 3) return ''
+      const count = points.length
+      let path = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`
+      for (let index = 0; index < count; index += 1) {
+        const p0 = points[(index - 1 + count) % count]
+        const p1 = points[index]
+        const p2 = points[(index + 1) % count]
+        const p3 = points[(index + 2) % count]
+        const c1x = p1.x + (p2.x - p0.x) / 6
+        const c1y = p1.y + (p2.y - p0.y) / 6
+        const c2x = p2.x - (p3.x - p1.x) / 6
+        const c2y = p2.y - (p3.y - p1.y) / 6
+        path += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`
+      }
+      return `${path} Z`
+    }
+
     /**
-     * Deterministic relation layout: the same nodes always produce the same
-     * picture. Seeds come from a golden-angle spiral, then a fixed number of
-     * spring/repulsion steps plus a hard minimum dot distance keeps points from
-     * stacking, so reopening the panel never reshuffles the map.
+     * Deterministic constellation layout.
+     *
+     * The largest group holds the centre anchor and the others orbit it. A
+     * capped repulsion plus label-aware rectangle separation keeps points from
+     * stacking; anchors keep each island around its own orbit instead of
+     * collapsing into one blob. The same nodes always produce the same picture.
      */
-    function computeRelationLayout(nodes, edges, width, height) {
+    function computeRelationLayout(nodes, edges, width, height, options = {}) {
       const positions = new Map()
       if (nodes.length === 0) return positions
-      const cx = width / 2
-      const cy = height / 2
-      const golden = Math.PI * (3 - Math.sqrt(5))
+      const groupBy = options.groupBy || 'none'
+      const groupOf = new Map(nodes.map((node) => [node.id, groupKeyOf(node, groupBy)]))
+      const groups = new Map()
+      for (const node of nodes) {
+        const key = groupOf.get(node.id)
+        if (!groups.has(key)) groups.set(key, [])
+        groups.get(key).push(node)
+      }
+      const keys = [...groups.keys()]
+      const counts = new Map(keys.map((key) => [key, groups.get(key).length]))
+      const anchors = options.anchors instanceof Map ? options.anchors : groupAnchors(keys, width, height, counts)
+      const labeled = options.labeled instanceof Set ? options.labeled : null
+      const degree = options.degree
+      const widths = options.widths
+      const radiusOf = (id) => 3.4 + Math.min(5.2, (degree?.get(id) ?? 0) * 0.85)
+      const boxOf = (node, point) => {
+        const radius = radiusOf(node.id)
+        const labelWidth = labeled && labeled.has(node.id) ? (widths?.get(node.id) ?? 0) + LABEL_GAP : 0
+        return { x: point.x - radius - 2, y: point.y - 7, w: radius * 2 + 4 + labelWidth, h: 14 }
+      }
       const order = [...nodes].sort((a, b) => {
+        const groupA = groupKeyOf(a, groupBy)
+        const groupB = groupKeyOf(b, groupBy)
+        const sizeA = counts.get(groupA) ?? 0
+        const sizeB = counts.get(groupB) ?? 0
+        if (sizeA !== sizeB) return sizeB - sizeA
         const byTurn = (a.turn ?? 0) - (b.turn ?? 0)
         if (byTurn !== 0) return byTurn
         const byKind = KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind)
         if (byKind !== 0) return byKind
         return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0
       })
-      order.forEach((node, index) => {
-        const radius = nodes.length === 1 ? 0 : Math.sqrt((index + 0.6) / nodes.length) * Math.min(width, height) * 0.44
-        const angle = index * golden + ((hashString(node.id) % 100) / 100) * 0.06
+      const golden = Math.PI * (3 - Math.sqrt(5))
+      const seats = new Map()
+      for (const node of order) {
+        const key = groupOf.get(node.id)
+        const anchor = anchors.get(key) ?? { x: width / 2, y: height / 2 }
+        const seat = seats.get(key) ?? 0
+        seats.set(key, seat + 1)
+        const radius = seat === 0 ? 0 : 8 + Math.sqrt(seat) * 11
+        const angle = seat * golden + ((hashString(node.id) % 100) / 100) * 0.08
         positions.set(node.id, {
-          x: cx + Math.cos(angle) * radius,
-          y: cy + Math.sin(angle) * radius,
+          x: anchor.x + Math.cos(angle) * radius,
+          y: anchor.y + Math.sin(angle) * radius,
           vx: 0,
           vy: 0,
         })
-      })
+      }
 
-      const iterations = 240
+      const iterations = 300
       for (let step = 0; step < iterations; step += 1) {
         const alpha = 1 - step / iterations
         for (let i = 0; i < order.length; i += 1) {
@@ -1641,7 +1872,8 @@ window.__ModuleLoader__.load({
               d2 = 0.25
             }
             const d = Math.sqrt(d2)
-            const force = Math.min(5, 950 / d2) * alpha
+            const sameGroup = groupOf.get(order[i].id) === groupOf.get(order[j].id)
+            const force = Math.min(5, (sameGroup ? 600 : 960) / d2) * alpha
             const fx = (dx / d) * force
             const fy = (dy / d) * force
             a.vx -= fx
@@ -1657,7 +1889,8 @@ window.__ModuleLoader__.load({
           const dx = b.x - a.x
           const dy = b.y - a.y
           const d = Math.max(1, Math.hypot(dx, dy))
-          const force = (d - 96) * 0.02 * alpha
+          const sameGroup = groupOf.get(edge.from) === groupOf.get(edge.to)
+          const force = (d - 60) * (sameGroup ? 0.03 : 0.009) * alpha
           const fx = (dx / d) * force
           const fy = (dy / d) * force
           a.vx += fx
@@ -1667,31 +1900,63 @@ window.__ModuleLoader__.load({
         }
         for (const node of order) {
           const point = positions.get(node.id)
-          point.vx += (cx - point.x) * 0.006 * alpha
-          point.vy += (cy - point.y) * 0.006 * alpha
-          point.vx *= 0.8
-          point.vy *= 0.8
-          point.x = Math.max(26, Math.min(width - 26, point.x + point.vx))
-          point.y = Math.max(22, Math.min(height - 22, point.y + point.vy))
+          const anchor = anchors.get(groupOf.get(node.id)) ?? { x: width / 2, y: height / 2 }
+          point.vx += (anchor.x - point.x) * 0.055 * alpha
+          point.vy += (anchor.y - point.y) * 0.055 * alpha
+          point.vx += (width / 2 - point.x) * 0.002 * alpha
+          point.vy += (height / 2 - point.y) * 0.002 * alpha
+          point.vx *= 0.82
+          point.vy *= 0.82
+          point.x = Math.max(12, Math.min(width - 12, point.x + point.vx))
+          point.y = Math.max(12, Math.min(height - 12, point.y + point.vy))
         }
-        const minDistance = 40
+        if (step % 2 === 0) {
+          for (let i = 0; i < order.length; i += 1) {
+            for (let j = i + 1; j < order.length; j += 1) {
+              const a = positions.get(order[i].id)
+              const b = positions.get(order[j].id)
+              const boxA = boxOf(order[i], a)
+              const boxB = boxOf(order[j], b)
+              const overlapX = Math.min(boxA.x + boxA.w, boxB.x + boxB.w) - Math.max(boxA.x, boxB.x)
+              const overlapY = Math.min(boxA.y + boxA.h, boxB.y + boxB.h) - Math.max(boxA.y, boxB.y)
+              if (overlapX <= 0 || overlapY <= 0) continue
+              if (overlapX < overlapY) {
+                const push = Math.min(overlapX / 2 + 0.4, 4)
+                const direction = a.x <= b.x ? -1 : 1
+                a.x += direction * push
+                b.x -= direction * push
+              } else {
+                const push = Math.min(overlapY / 2 + 0.4, 4)
+                const direction = a.y <= b.y ? -1 : 1
+                a.y += direction * push
+                b.y -= direction * push
+              }
+            }
+          }
+        }
+      }
+      for (let pass = 0; pass < 260; pass += 1) {
+        let moved = 0
         for (let i = 0; i < order.length; i += 1) {
           const a = positions.get(order[i].id)
           for (let j = i + 1; j < order.length; j += 1) {
             const b = positions.get(order[j].id)
             const dx = b.x - a.x
             const dy = b.y - a.y
-            const d = Math.max(0.01, Math.hypot(dx, dy))
-            if (d >= minDistance) continue
-            const push = (minDistance - d) / 2
-            const ux = dx / d
-            const uy = dy / d
-            a.x = Math.max(26, Math.min(width - 26, a.x - ux * push))
-            a.y = Math.max(22, Math.min(height - 22, a.y - uy * push))
-            b.x = Math.max(26, Math.min(width - 26, b.x + ux * push))
-            b.y = Math.max(22, Math.min(height - 22, b.y + uy * push))
+            const distance = Math.max(0.01, Math.hypot(dx, dy))
+            const minimum = radiusOf(order[i].id) + radiusOf(order[j].id) + 12
+            if (distance >= minimum) continue
+            const push = Math.min((minimum - distance) / 2, 3)
+            const ux = dx / distance
+            const uy = dy / distance
+            a.x = Math.max(10, Math.min(width - 10, a.x - ux * push))
+            a.y = Math.max(10, Math.min(height - 10, a.y - uy * push))
+            b.x = Math.max(10, Math.min(width - 10, b.x + ux * push))
+            b.y = Math.max(10, Math.min(height - 10, b.y + uy * push))
+            moved += 1
           }
         }
+        if (moved === 0) break
       }
       for (const point of positions.values()) {
         delete point.vx
@@ -1701,19 +1966,27 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Place one label per dot: beside it on whichever side is free, nudged
-     * vertically when the neighbours are crowded. A label that cannot be placed
-     * without covering another label or a dot is dropped — the map stays
-     * readable, and hovering any dot still shows its full text in the tooltip.
+     * Place labels in priority order: beside the dot on whichever side is free,
+     * then above or below. Widths come from real text measurement, so a Chinese
+     * label reserves the space it actually paints. A label that cannot be
+     * placed without covering another label or a dot is hidden; hovering the
+     * dot still shows its full text in the tooltip.
      */
-    function computeLabels(nodes, positions, width, height) {
+    function computeLabels(nodes, positions, width, height, options = {}) {
       const placed = []
       const dots = []
+      const roomy = options.labeled instanceof Set ? options.labeled : null
+      const degree = options.degree
+      const priority = options.priority
+      const bounds = options.bounds instanceof Map ? options.bounds : null
+      const bias = options.bias instanceof Map ? options.bias : null
+      const info = new Map()
       for (const node of nodes) {
         const point = positions.get(node.id)
-        if (point) dots.push({ x: point.x - 5, y: point.y - 5, w: 10, h: 10 })
+        if (!point) continue
+        const radius = 3.4 + Math.min(5.2, (degree?.get(node.id) ?? 0) * 0.85)
+        dots.push({ x: point.x - radius - 2, y: point.y - radius - 2, w: radius * 2 + 4, h: radius * 2 + 4 })
       }
-      const info = new Map()
       const overlapsBox = (box) => placed.some((other) => box.x < other.x + other.w + 2
         && box.x + box.w + 2 > other.x
         && box.y < other.y + other.h + 1
@@ -1722,31 +1995,64 @@ window.__ModuleLoader__.load({
         && box.x + box.w > dot.x
         && box.y < dot.y + dot.h
         && box.y + box.h > dot.y)
-      const ordered = [...nodes].sort((a, b) => (positions.get(a.id)?.y ?? 0) - (positions.get(b.id)?.y ?? 0))
+      const ordered = [...nodes].sort((a, b) => {
+        const pa = priority?.get(a.id) ?? 0
+        const pb = priority?.get(b.id) ?? 0
+        if (pa !== pb) return pb - pa
+        const ya = positions.get(a.id)?.y ?? 0
+        const yb = positions.get(b.id)?.y ?? 0
+        if (ya !== yb) return ya - yb
+        return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0
+      })
       for (const node of ordered) {
         const point = positions.get(node.id)
         if (!point) continue
-        const boxWidth = Math.min(96, Math.max(34, String(node.label).length * 5.2))
+        if (roomy && !roomy.has(node.id)) {
+          info.set(node.id, { x: point.x + LABEL_GAP, y: point.y + 3, hidden: true })
+          continue
+        }
+        const text = truncateLabel(node.label, 18)
+        const boxWidth = Math.min(188, Math.max(28, measureLabelWidth(text) + 2))
         const fits = (candidate) => {
-          const box = { x: candidate.x, y: candidate.y, w: boxWidth, h: 11 }
+          const box = { x: candidate.x, y: candidate.y, w: boxWidth, h: LABEL_LINE }
           if (box.x < 2 || box.x + box.w > width - 2) return false
           if (box.y < 2 || box.y + box.h > height - 2) return false
+          const limit = bounds?.get(node.id)
+          if (limit && (box.x < limit.x0 || box.x + box.w > limit.x1
+            || box.y < limit.y0 || box.y + box.h > limit.y1)) return false
           return !overlapsBox(box) && !overlapsDot(box)
         }
-        // Right side first, then left, each with three vertical rows and four
-        // distances from the dot.
         const candidates = []
+        const sideBias = bias?.get(node.id)
         for (const side of [1, -1]) {
           for (const row of [0, -1, 1]) {
-            for (const gap of [12, 18, 25, 33]) {
-              candidates.push({ x: side > 0 ? point.x + gap : point.x - gap - boxWidth, y: point.y - 6 + row * 13 })
+            for (const gap of [LABEL_GAP, LABEL_GAP + 9, LABEL_GAP + 18]) {
+              candidates.push({
+                side: side > 0 ? 'right' : 'left',
+                x: side > 0 ? point.x + gap + 4 : point.x - gap - boxWidth,
+                y: point.y - 6.5 + row * LABEL_LINE,
+              })
             }
           }
         }
+        for (const direction of [-1, 1]) {
+          for (const shift of [-18, 0, 18]) {
+            candidates.push({
+              side: direction < 0 ? 'top' : 'bottom',
+              x: point.x - boxWidth / 2 + shift,
+              y: direction < 0 ? point.y - LABEL_LINE - 8 : point.y + 8,
+            })
+          }
+        }
+        // A satellite label points away from the hub so it does not fight the
+        // centre cluster for the same gutter.
+        if (sideBias) {
+          candidates.sort((a, b) => (a.side === sideBias ? 0 : 1) - (b.side === sideBias ? 0 : 1))
+        }
         let chosen = candidates.find(fits)
-        for (let step = 1; step <= 6 && !chosen; step += 1) {
+        for (let step = 1; step <= 8 && !chosen; step += 1) {
           for (const direction of [-1, 1]) {
-            const candidate = { x: point.x + 12, y: point.y - 6 + direction * step * 13 }
+            const candidate = { x: point.x + LABEL_GAP + 4, y: point.y - 6.5 + direction * step * LABEL_LINE }
             if (fits(candidate)) {
               chosen = candidate
               break
@@ -1754,11 +2060,11 @@ window.__ModuleLoader__.load({
           }
         }
         if (!chosen) {
-          info.set(node.id, { x: point.x + 12, y: point.y + 3, hidden: true })
+          info.set(node.id, { x: point.x + LABEL_GAP, y: point.y + 3, hidden: true })
           continue
         }
-        placed.push({ x: chosen.x, y: chosen.y, w: boxWidth, h: 11 })
-        info.set(node.id, { x: chosen.x, y: chosen.y + 9, hidden: false })
+        placed.push({ x: chosen.x, y: chosen.y, w: boxWidth, h: LABEL_LINE })
+        info.set(node.id, { x: chosen.x, y: chosen.y + 9, hidden: false, width: boxWidth })
       }
       return info
     }
@@ -1837,13 +2143,53 @@ window.__ModuleLoader__.load({
     /* Relations: deterministic dot graph                                */
     /* ---------------------------------------------------------------- */
 
-    function RelationGraph({ nodes, edges, t, onLocate }) {
+    /** Pinned labels are a deliberate override of the label budget. */
+    const PIN_LIMIT = 12
+    /**
+     * Text and dots stop growing past this multiple of their base size. Beyond
+     * it the camera keeps spreading positions, so labels drift apart while the
+     * type stays at roughly the conversation font size.
+     */
+    const NODE_MAX_SCALE = 1.24
+
+    function readStored(key, fallback) {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage) return fallback
+        const raw = window.localStorage.getItem(key)
+        return raw ? JSON.parse(raw) : fallback
+      } catch {
+        return fallback
+      }
+    }
+
+    function writeStored(key, value) {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage) return
+        window.localStorage.setItem(key, JSON.stringify(value))
+      } catch {
+        /* a restricted storage keeps the in-memory choice */
+      }
+    }
+
+
+    function RelationGraph({ sessionId, nodes, edges, allIds, groupBy = 'kind', t, onLocate }) {
       const [selected, setSelected] = React.useState(null)
       const [hovered, setHovered] = React.useState(null)
       const [tip, setTip] = React.useState(null)
       const [animating, setAnimating] = React.useState(false)
-      const [view, setView] = React.useState({ scale: 0.92, x: 0, y: 0 })
+      const [size, setSize] = React.useState({ w: GRAPH_W, h: GRAPH_H })
+      const [view, setView] = React.useState({ scale: 1, x: 0, y: 0 })
+      const [pins, setPins] = React.useState(() => {
+        const stored = readStored(`adw:pins:${sessionId}`, [])
+        return new Set(Array.isArray(stored) ? stored.filter((id) => typeof id === 'string').slice(0, PIN_LIMIT) : [])
+      })
+      const [collapsedByMode, setCollapsedByMode] = React.useState(() => {
+        const stored = readStored(`adw:collapsed:${sessionId}`, {})
+        return stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {}
+      })
+      const uiSessionRef = React.useRef(sessionId)
       const wrapRef = React.useRef(null)
+      const svgRef = React.useRef(null)
       const dragRef = React.useRef(null)
       const draggedRef = React.useRef(false)
       const displayRef = React.useRef(new Map())
@@ -1853,14 +2199,167 @@ window.__ModuleLoader__.load({
       const pointerRafRef = React.useRef(0)
       const hoverInRef = React.useRef(0)
       const hoverOutRef = React.useRef(0)
+      const tierRef = React.useRef(null)
       const [, setFrame] = React.useState(0)
+
+      const width = size.w
+      const height = size.h
+
+      React.useEffect(() => {
+        const wrap = wrapRef.current
+        if (!wrap) return undefined
+        const measure = () => {
+          let nextWidth = GRAPH_W
+          let nextHeight = GRAPH_H
+          try {
+            // Measure the SVG, not the wrapper: the group bar sits above it and
+            // must not be counted as drawable canvas.
+            const target = svgRef.current ?? wrap
+            const rect = target.getBoundingClientRect()
+            if (rect && rect.width > 0) nextWidth = Math.round(rect.width)
+            if (rect && rect.height > 0) nextHeight = Math.round(rect.height)
+            else nextHeight = Math.round(nextWidth * 1.12)
+          } catch {
+            nextWidth = GRAPH_W
+            nextHeight = GRAPH_H
+          }
+          nextWidth = Math.max(260, nextWidth)
+          nextHeight = Math.max(220, nextHeight)
+          setSize((current) => (current.w === nextWidth && current.h === nextHeight ? current : { w: nextWidth, h: nextHeight }))
+        }
+        measure()
+        let observer = null
+        const observed = svgRef.current ?? wrap
+        if (typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(measure)
+          observer.observe(observed)
+        } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('resize', measure)
+        }
+        return () => {
+          if (observer) observer.disconnect()
+          else if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') window.removeEventListener('resize', measure)
+        }
+      }, [])
+
+      React.useEffect(() => {
+        setView({ scale: 1, x: 0, y: 0 })
+      }, [width, height])
+
+      // A different Planner session owns a different pin/collapse preference set.
+      React.useEffect(() => {
+        if (uiSessionRef.current === sessionId) return
+        uiSessionRef.current = sessionId
+        const storedPins = readStored(`adw:pins:${sessionId}`, [])
+        setPins(new Set(Array.isArray(storedPins) ? storedPins.filter((id) => typeof id === 'string').slice(0, PIN_LIMIT) : []))
+        const storedCollapsed = readStored(`adw:collapsed:${sessionId}`, {})
+        setCollapsedByMode(storedCollapsed && typeof storedCollapsed === 'object' && !Array.isArray(storedCollapsed) ? storedCollapsed : {})
+        setSelected(null)
+        setHovered(null)
+        setTip(null)
+      }, [sessionId])
+
+      // A restore or a Planner reset can remove nodes; drop pins that no longer
+      // exist so the counter never counts phantom labels. `allIds` is the
+      // unfiltered map, so a search filter never deletes a pin.
+      React.useEffect(() => {
+        if (pins.size === 0 || !allIds) return
+        const known = new Set(String(allIds).split('|'))
+        const stale = [...pins].filter((id) => !known.has(id))
+        if (stale.length === 0) return
+        const next = new Set(pins)
+        for (const id of stale) next.delete(id)
+        setPins(next)
+        writeStored(`adw:pins:${sessionId}`, [...next])
+      }, [allIds])
+
+      const tier = React.useMemo(() => {
+        const next = lodForScale(view.scale, tierRef.current)
+        tierRef.current = next
+        return next
+      }, [view.scale])
 
       const degree = React.useMemo(() => nodeDegree(nodes, edges), [nodes, edges])
       const nodesKey = nodes.map((node) => node.id).join('|')
       const edgesKey = edges.map((edge) => `${edge.from}>${edge.to}`).join('|')
+      const pinKey = [...pins].sort().join('|')
+
+      const collapsedList = groupBy === 'none' ? [] : (Array.isArray(collapsedByMode[groupBy]) ? collapsedByMode[groupBy] : [])
+      const collapsedKey = collapsedList.slice().sort().join('|')
+      const collapsed = new Set(collapsedList)
+
+      const visibleNodes = React.useMemo(
+        () => nodes.filter((node) => !collapsed.has(groupKeyOf(node, groupBy))),
+        [nodesKey, groupBy, collapsedKey],
+      )
+      const visibleNodesKey = visibleNodes.map((node) => node.id).join('|')
+      const visibleIdsKey = visibleNodesKey
+      const visibleIds = React.useMemo(() => new Set(visibleNodes.map((node) => node.id)), [visibleNodesKey])
+      const visibleEdges = React.useMemo(
+        () => edges.filter((edge) => visibleIds.has(edge.from) && visibleIds.has(edge.to)),
+        [edgesKey, visibleIds],
+      )
+
+      const priority = React.useMemo(() => {
+        const lastTurn = nodes.reduce((max, node) => Math.max(max, node.turn ?? 0), 0)
+        const map = new Map()
+        for (const node of nodes) {
+          map.set(node.id, (degree.get(node.id) ?? 0) * 10
+            + (node.status === 'decided' ? 3 : 0)
+            + ((node.turn ?? 0) === lastTurn ? 1 : 0)
+            + (pins.has(node.id) ? 1000 : 0))
+        }
+        return map
+      }, [nodesKey, edgesKey, degree, pinKey])
+
+      const groups = React.useMemo(() => {
+        const map = new Map()
+        for (const node of nodes) {
+          const key = groupKeyOf(node, groupBy)
+          if (!map.has(key)) map.set(key, [])
+          map.get(key).push(node)
+        }
+        const keys = [...map.keys()]
+        // Folded groups leave the constellation; the group bar is their handle,
+        // so the largest remaining group becomes the new centre.
+        const expanded = keys.filter((key) => !collapsed.has(key))
+        const counts = new Map(keys.map((key) => [key, (map.get(key) ?? []).length]))
+        return { map, keys, anchors: groupAnchors(expanded, width, height, counts) }
+      }, [nodesKey, groupBy, width, height, collapsedKey])
+
+      const widths = React.useMemo(() => {
+        const map = new Map()
+        for (const node of nodes) map.set(node.id, measureLabelWidth(truncateLabel(node.label, 18)))
+        return map
+      }, [nodesKey])
+
+      const nodeGroup = React.useMemo(() => {
+        const map = new Map()
+        for (const node of nodes) map.set(node.id, groupKeyOf(node, groupBy))
+        return map
+      }, [nodesKey, groupBy])
+
+      const reserve = React.useMemo(() => {
+        const limit = Math.max(8, Math.min(28, Math.round((width * height) / 9000)))
+        const top = [...visibleNodes]
+          .sort((a, b) => ((priority.get(b.id) ?? 0) - (priority.get(a.id) ?? 0)) || (String(a.id) < String(b.id) ? -1 : 1))
+          .slice(0, limit)
+          .map((node) => node.id)
+        const pinned = [...pins].filter((id) => visibleIds.has(id))
+        return new Set([...top, ...pinned])
+      }, [visibleNodesKey, width, height, priority, pinKey, visibleIds])
+
+      const reserveKey = [...reserve].sort().join('|')
+
       const target = React.useMemo(
-        () => computeRelationLayout(nodes, edges, GRAPH_W, GRAPH_H),
-        [nodesKey, edgesKey],
+        () => computeRelationLayout(visibleNodes, visibleEdges, width, height, {
+          groupBy,
+          labeled: reserve,
+          widths,
+          degree,
+          anchors: groups.anchors,
+        }),
+        [visibleNodesKey, edgesKey, width, height, groupBy, reserveKey, widths, degree, groups],
       )
       const targetRef = React.useRef(target)
       targetRef.current = target
@@ -1881,7 +2380,6 @@ window.__ModuleLoader__.load({
         const animate = () => {
           step += 1
           const ratio = Math.min(1, step / total)
-          // easeOutBack: a small overshoot keeps the growth springy.
           const back = 0.9
           const inverse = ratio - 1
           const ease = 1 + (back + 1) * inverse * inverse * inverse + back * inverse * inverse
@@ -1905,8 +2403,49 @@ window.__ModuleLoader__.load({
         return () => cancelAnimationFrame(rafRef.current)
       }, [target])
 
+      React.useEffect(() => {
+        if (!selected || visibleIds.has(selected)) return
+        setSelected(null)
+        setHovered(null)
+        setTip(null)
+      }, [selected, visibleIdsKey])
+
+      // The focused ego network keeps every one of its labels; the rest of the
+      // map is dimmed, so the label budget would only hide the trail being read.
+      const ego = React.useMemo(() => {
+        if (!selected) return null
+        const set = new Set([selected])
+        for (const edge of edges) {
+          if (edge.from === selected) set.add(edge.to)
+          else if (edge.to === selected) set.add(edge.from)
+        }
+        return set
+      }, [selected, edgesKey])
+
+      const labeledForTier = React.useMemo(() => {
+        if (selected && ego) return new Set(ego)
+        if (tier === 'detail') return new Set(visibleNodes.map((node) => node.id))
+        return reserve
+      }, [tier, visibleNodesKey, reserve, selected, ego])
+
+      const bias = React.useMemo(() => {
+        if (groupBy === 'none') return null
+        const map = new Map()
+        for (const node of visibleNodes) {
+          const anchor = groups.anchors.get(groupKeyOf(node, groupBy))
+          // `w` marks the hub anchor; only satellites get an outward bias.
+          if (!anchor || anchor.w) continue
+          const dx = anchor.x - width / 2
+          const dy = anchor.y - height / 2
+          map.set(node.id, Math.abs(dx) >= Math.abs(dy)
+            ? (dx < 0 ? 'left' : 'right')
+            : (dy < 0 ? 'top' : 'bottom'))
+        }
+        return map
+      }, [visibleNodesKey, groups, width, height, groupBy])
+
       const positions = new Map(displayRef.current)
-      const labels = computeLabels(nodes, positions, GRAPH_W, GRAPH_H)
+      const labels = computeLabels(visibleNodes, positions, width, height, { labeled: labeledForTier, degree, priority, bias })
       const activeId = hovered ?? selected
 
       const runPointer = () => {
@@ -1946,6 +2485,18 @@ window.__ModuleLoader__.load({
         window.clearTimeout(hoverOutRef.current)
       }, [])
 
+      React.useEffect(() => {
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          setSelected(null)
+          setHovered(null)
+          setTip(null)
+        }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [])
+
       const offsetOf = (id) => offsetsRef.current.get(id) ?? { x: 0, y: 0 }
 
       const zoomBy = (factor, originX, originY) => {
@@ -1965,12 +2516,11 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const wrap = wrapRef.current
         if (!wrap) return undefined
-        // The canvas fills the panel, so the wheel zooms instead of scrolling.
         const onWheel = (event) => {
           event.preventDefault()
           const rect = wrap.getBoundingClientRect()
-          const px = ((event.clientX - rect.left) / rect.width) * GRAPH_W
-          const py = ((event.clientY - rect.top) / rect.height) * GRAPH_H
+          const px = ((event.clientX - rect.left) / rect.width) * width
+          const py = ((event.clientY - rect.top) / rect.height) * height
           const current = viewRef.current
           const scale = Math.max(0.55, Math.min(2.3, current.scale * (event.deltaY < 0 ? 1.09 : 1 / 1.09)))
           const ratio = scale / current.scale
@@ -1982,7 +2532,7 @@ window.__ModuleLoader__.load({
         }
         wrap.addEventListener('wheel', onWheel, { passive: false })
         return () => wrap.removeEventListener('wheel', onWheel)
-      }, [nodes.length])
+      }, [width, height])
 
       const onPointerDown = (event) => {
         if (event.button !== 0) return
@@ -2000,13 +2550,13 @@ window.__ModuleLoader__.load({
           draggedRef.current = true
           setView({
             scale: drag.start.scale,
-            x: drag.start.x + (dx / rect.width) * GRAPH_W,
-            y: drag.start.y + (dy / rect.height) * GRAPH_H,
+            x: drag.start.x + (dx / rect.width) * width,
+            y: drag.start.y + (dy / rect.height) * height,
           })
           return
         }
-        const px = ((event.clientX - rect.left) / rect.width) * GRAPH_W
-        const py = ((event.clientY - rect.top) / rect.height) * GRAPH_H
+        const px = ((event.clientX - rect.left) / rect.width) * width
+        const py = ((event.clientY - rect.top) / rect.height) * height
         pointerRef.current = { x: (px - view.x) / view.scale, y: (py - view.y) / view.scale }
         runPointer()
       }
@@ -2015,11 +2565,50 @@ window.__ModuleLoader__.load({
         dragRef.current = null
       }
 
-      const locate = (node) => {
+      const focusNode = (node) => {
         setSelected(node.id)
-        if (node.turn === null || node.turn === undefined) return
+        setTip(null)
+      }
+
+      const jumpToNode = (node) => {
+        if (!node || node.turn === null || node.turn === undefined) return
         const result = scrollConversationToTurn(node.turn)
         onLocate(result, node.turn)
+      }
+
+      const togglePin = (id) => {
+        const next = new Set(pins)
+        if (next.has(id)) next.delete(id)
+        else {
+          if (next.size >= PIN_LIMIT) return
+          next.add(id)
+        }
+        setPins(next)
+        writeStored(`adw:pins:${sessionId}`, [...next])
+      }
+
+      const collapseGroup = (key) => {
+        const members = groups.map.get(key) ?? []
+        const memberIds = new Set(members.map((node) => node.id))
+        if (selected && memberIds.has(selected)) {
+          setSelected(null)
+          setTip(null)
+        }
+        if (hovered && memberIds.has(hovered)) {
+          setHovered(null)
+          setTip(null)
+        }
+        const currentList = Array.isArray(collapsedByMode[groupBy]) ? collapsedByMode[groupBy] : []
+        const nextList = currentList.includes(key) ? currentList.filter((item) => item !== key) : [...currentList, key]
+        const nextState = { ...collapsedByMode, [groupBy]: nextList }
+        setCollapsedByMode(nextState)
+        writeStored(`adw:collapsed:${sessionId}`, nextState)
+      }
+
+      const expandAll = () => {
+        const nextState = { ...collapsedByMode, [groupBy]: [] }
+        setCollapsedByMode(nextState)
+        writeStored(`adw:collapsed:${sessionId}`, nextState)
       }
 
       const hoverNode = (node, event) => {
@@ -2031,8 +2620,6 @@ window.__ModuleLoader__.load({
         const x = Math.max(8, Math.min(rect.width - 200, event.clientX - rect.left + 12))
         const y = Math.max(6, event.clientY - rect.top - 12)
         window.clearTimeout(hoverInRef.current)
-        // A short dwell debounces label-crossing so the highlight cannot flicker
-        // between adjacent nodes while the pointer travels over their text.
         hoverInRef.current = window.setTimeout(() => {
           setHovered(node.id)
           setTip({ node, x, y })
@@ -2045,16 +2632,112 @@ window.__ModuleLoader__.load({
         hoverOutRef.current = window.setTimeout(() => {
           setHovered(null)
           setTip(null)
-          // A click or double-click pins a focus ring and dims the rest of the
-          // map; leaving the dot releases it so the whole graph comes back.
-          setSelected(null)
         }, 150)
       }
 
+      const edgePath = (from, to, edge) => {
+        const fromOffset = offsetOf(edge.from)
+        const toOffset = offsetOf(edge.to)
+        const x1 = from.x + fromOffset.x
+        const y1 = from.y + fromOffset.y
+        const x2 = to.x + toOffset.x
+        const y2 = to.y + toOffset.y
+        const dx = x2 - x1
+        const dy = y2 - y1
+        const length = Math.hypot(dx, dy) || 1
+        const bend = Math.min(26, length * 0.13) * ((hashString(`${edge.from}>${edge.to}`) % 2 === 0) ? 1 : -1)
+        return `M ${x1.toFixed(1)} ${y1.toFixed(1)} Q ${(x1 + dx / 2 - (dy / length) * bend).toFixed(1)} ${(y1 + dy / 2 + (dx / length) * bend).toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}`
+      }
+
+      const foldedCount = groups.keys.filter((key) => collapsed.has(key)).length
+
+      // Soft hulls keep the constellation feel without boxing every group in.
+      const hulls = groupBy !== 'none' && !selected
+        ? groups.keys.filter((key) => !collapsed.has(key)).map((key) => {
+          const members = groups.map.get(key) ?? []
+          const points = members.map((node) => positions.get(node.id)).filter(Boolean)
+          if (points.length < 2) return null
+          const centerX = points.reduce((sum, point) => sum + point.x, 0) / points.length
+          const centerY = points.reduce((sum, point) => sum + point.y, 0) / points.length
+          const padded = points.map((point) => {
+            const dx = point.x - centerX
+            const dy = point.y - centerY
+            const length = Math.hypot(dx, dy) || 1
+            return { x: point.x + (dx / length) * 12, y: point.y + (dy / length) * 12 }
+          })
+          const hull = convexHull(padded)
+          if (hull.length < 3) return null
+          const hub = groups.anchors.get(key)?.w === width
+          return { key, path: smoothClosedPath(hull), color: groupColorOf(key), hub }
+        }).filter(Boolean)
+        : []
+
+
+      const hubKey = groups.keys.find((key) => groups.anchors.get(key)?.w === width)
+      const hubAnchor = hubKey ? groups.anchors.get(hubKey) : null
+      const hubNodes = hubKey ? (groups.map.get(hubKey) ?? []) : []
+      const hubRadius = hubAnchor && hubNodes.length > 0
+        ? Math.max(...hubNodes.map((node) => {
+          const point = positions.get(node.id)
+          return point ? Math.hypot(point.x - hubAnchor.x, point.y - hubAnchor.y) : 0
+        })) + 30
+        : 0
+      const orbit = groupBy !== 'none' && groups.keys.length > 2 && !selected
+        ? { rx: Math.min(width * 0.37, 190), ry: Math.min(height * 0.31, 102) }
+        : null
+      const bodyScale = Math.min(1, NODE_MAX_SCALE / Math.max(view.scale, 0.01))
+      const haloId = `adw-halo-${String(sessionId ?? 'map').replace(/[^a-zA-Z0-9_-]/g, '')}`
+
+      const selectedNode = selected ? visibleNodes.find((node) => node.id === selected) : null
+      const selectedPinned = selectedNode ? pins.has(selectedNode.id) : false
+      const pinAtLimit = pins.size >= PIN_LIMIT
+
       return h('div', { className: 'adw-graph-wrap', ref: wrapRef },
+        groupBy !== 'none'
+          ? h('div', { className: 'adw-graph-head' },
+            groups.keys.map((key) => {
+              const count = (groups.map.get(key) ?? []).length
+              const isCollapsed = collapsed.has(key)
+              return h('button', {
+                key: `chip-${key}`,
+                type: 'button',
+                className: `adw-group-chip${isCollapsed ? ' collapsed' : ''}`,
+                'aria-pressed': !isCollapsed,
+                title: `${groupLabelOf(key, t)} · ${count}`,
+                onClick: (event) => {
+                  event.stopPropagation()
+                  if (event.detail > 1) return
+                  collapseGroup(key)
+                },
+              },
+                h('span', { className: 'adw-group-dot', style: { background: groupColorOf(key) } }),
+                h('span', { className: 'adw-group-chip-name' }, groupLabelOf(key, t)),
+                h('span', { className: 'adw-group-chip-count' }, String(count)),
+                h('svg', {
+                  className: 'adw-group-chevron',
+                  width: 10,
+                  height: 10,
+                  viewBox: '0 0 10 10',
+                  'aria-hidden': true,
+                }, h('path', { d: isCollapsed ? 'M3.5 2 L7 5 L3.5 8' : 'M2 3.5 L5 7 L8 3.5', fill: 'none' })),
+              )
+            }),
+            foldedCount > 0
+              ? h('button', {
+                type: 'button',
+                className: 'adw-group-chip adw-group-expand',
+                onClick: (event) => {
+                  event.stopPropagation()
+                  expandAll()
+                },
+              }, t('brainstorm.expandAll'))
+              : null,
+          )
+          : null,
         h('svg', {
           className: 'adw-graph-svg',
-          viewBox: `0 0 ${GRAPH_W} ${GRAPH_H}`,
+          ref: svgRef,
+          viewBox: `0 0 ${width} ${height}`,
           onPointerDown,
           onPointerMove,
           onPointerUp: endDrag,
@@ -2066,31 +2749,58 @@ window.__ModuleLoader__.load({
             window.clearTimeout(hoverOutRef.current)
             setHovered(null)
             setTip(null)
-            setSelected(null)
           },
-          // Clicking the empty canvas also releases a pinned focus ring.
           onClick: () => setSelected(null),
           role: 'img',
           'aria-label': t('brainstorm.canvasLabel'),
         },
           h('g', { transform: `translate(${view.x} ${view.y}) scale(${view.scale})` },
-            edges.map((edge) => {
+            hubKey
+              ? h('defs', null,
+                h('radialGradient', { id: haloId },
+                  h('stop', { offset: '0%', stopColor: groupColorOf(hubKey), stopOpacity: 0.12 }),
+                  h('stop', { offset: '45%', stopColor: groupColorOf(hubKey), stopOpacity: 0.05 }),
+                  h('stop', { offset: '100%', stopColor: groupColorOf(hubKey), stopOpacity: 0 }),
+                ),
+              )
+              : null,
+            hubRadius > 0 && hubKey
+              ? h('circle', {
+                className: 'adw-halo',
+                cx: hubAnchor.x,
+                cy: hubAnchor.y,
+                r: hubRadius * 1.12,
+                fill: `url(#${haloId})`,
+              })
+              : null,
+            orbit ? h('ellipse', {
+              className: 'adw-orbit',
+              cx: width / 2,
+              cy: height / 2,
+              rx: orbit.rx,
+              ry: orbit.ry,
+            }) : null,
+            hulls.map((hull) => h('path', {
+              key: `hull-${hull.key}`,
+              className: `adw-hull${hull.hub ? ' hub' : ''}`,
+              d: hull.path,
+              fill: hull.color,
+              stroke: hull.color,
+            })),
+            visibleEdges.map((edge) => {
               const from = positions.get(edge.from)
               const to = positions.get(edge.to)
               if (!from || !to) return null
-              const fromOffset = offsetOf(edge.from)
-              const toOffset = offsetOf(edge.to)
-              const dim = activeId !== null && edge.from !== activeId && edge.to !== activeId
-              return h('line', {
+              const touches = activeId === edge.from || activeId === edge.to
+              const outside = ego !== null && !(ego.has(edge.from) && ego.has(edge.to))
+              const cross = groupBy !== 'none' && nodeGroup.get(edge.from) !== nodeGroup.get(edge.to)
+              return h('path', {
                 key: `${edge.from}-${edge.to}-${edge.kind}`,
-                className: `adw-gedge ${edge.kind}${dim ? ' dim' : ''}${activeId !== null && !dim ? ' lit' : ''}`,
-                x1: from.x + fromOffset.x,
-                y1: from.y + fromOffset.y,
-                x2: to.x + toOffset.x,
-                y2: to.y + toOffset.y,
+                className: `adw-gedge ${edge.kind}${cross ? ' cross' : ''}${(activeId !== null && !touches) || outside ? ' dim' : ''}${activeId !== null && touches && !outside ? ' lit' : ''}`,
+                d: edgePath(from, to, edge),
               })
             }),
-            nodes.map((node) => {
+            visibleNodes.map((node) => {
               const position = positions.get(node.id)
               if (!position) return null
               const offset = offsetOf(node.id)
@@ -2098,10 +2808,13 @@ window.__ModuleLoader__.load({
               const radius = 3.4 + Math.min(5.2, links * 0.85)
               const label = labels.get(node.id) ?? { x: position.x + 12, y: position.y + 3 }
               const isSelected = selected === node.id
-              const dimmed = activeId !== null && activeId !== node.id
+              const inEgo = ego === null || ego.has(node.id)
+              const focusDim = ego !== null && !inEgo
+              const hoverDim = ego === null && hovered !== null && hovered !== node.id
+              const pinned = pins.has(node.id)
               return h('g', {
                 key: node.id,
-                className: `adw-gnode${isSelected ? ' sel' : ''}${dimmed ? ' dim' : ''}`,
+                className: `adw-gnode${isSelected ? ' sel' : ''}${focusDim ? ' focus-dim' : ''}${hoverDim ? ' dim' : ''}`,
                 transform: `translate(${position.x + offset.x} ${position.y + offset.y})`,
                 tabIndex: 0,
                 role: 'button',
@@ -2112,48 +2825,107 @@ window.__ModuleLoader__.load({
                     draggedRef.current = false
                     return
                   }
-                  locate(node)
+                  focusNode(node)
                 },
                 onDoubleClick: (event) => {
                   event.stopPropagation()
-                  locate(node)
+                  focusNode(node)
+                  jumpToNode(node)
                 },
                 onKeyDown: (event) => {
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault()
-                    locate(node)
+                    focusNode(node)
                   }
                 },
                 onMouseEnter: (event) => hoverNode(node, event),
                 onMouseLeave: leaveNode,
               },
-                h('circle', { className: 'adw-gnode-hit', r: radius + 10, fill: 'transparent' }),
-                isSelected ? h('circle', {
-                  r: radius + 4.5,
-                  fill: 'none',
-                  stroke: kindColor(node.kind),
-                  strokeWidth: 1,
-                  opacity: 0.45,
-                }) : null,
-                h('circle', {
-                  className: 'adw-gnode-dot',
-                  r: radius,
-                  fill: kindColor(node.kind),
-                  opacity: node.status === 'parked' || node.status === 'rejected' ? 0.45 : 0.95,
-                }),
-                h('text', {
-                  className: `adw-gnode-label${animating || label.hidden ? ' hide' : ''}`,
-                  x: label.x - position.x,
-                  y: label.y - position.y,
-                }, truncateLabel(node.label, 18)),
+                h('g', {
+                  className: 'adw-node-body',
+                  transform: `scale(${bodyScale})`,
+                },
+                  h('circle', { className: 'adw-gnode-hit', r: radius + 10, fill: 'transparent' }),
+                  isSelected ? h('circle', {
+                    r: radius + 4.5,
+                    fill: 'none',
+                    stroke: kindColor(node.kind),
+                    strokeWidth: 1,
+                    opacity: 0.45,
+                  }) : null,
+                  pinned ? h('circle', {
+                    className: 'adw-pin-ring',
+                    r: radius + 2.6,
+                    fill: 'none',
+                    strokeWidth: 1,
+                  }) : null,
+                  h('circle', {
+                    className: 'adw-gnode-dot',
+                    r: radius,
+                    fill: kindColor(node.kind),
+                    opacity: node.status === 'parked' || node.status === 'rejected' ? 0.45 : 0.95,
+                  }),
+                  h('rect', {
+                    className: `adw-label-bg${animating || label.hidden || (ego !== null && !inEgo) ? ' hide' : ''}`,
+                    x: label.x - position.x - 2,
+                    y: label.y - position.y - 9.5,
+                    width: label.width ?? (measureLabelWidth(truncateLabel(node.label, 18)) + 2),
+                    height: 13,
+                    rx: 4,
+                    fill: kindColor(node.kind),
+                    fillOpacity: 0.03,
+                  }),
+                  h('text', {
+                    className: `adw-gnode-label${pinned ? ' pinned' : ''}${animating || label.hidden || (ego !== null && !inEgo) ? ' hide' : ''}`,
+                    x: label.x - position.x,
+                    y: label.y - position.y,
+                  }, truncateLabel(node.label, 18)),
+                ),
               )
             }),
           ),
         ),
+        selectedNode ? h('div', { className: 'adw-focusbar' },
+          h('span', { className: 'adw-focusbar-name', title: selectedNode.label }, truncateLabel(selectedNode.label, 12)),
+          h('button', {
+            type: 'button',
+            className: `adw-btn adw-pin-btn${selectedPinned ? ' active' : ''}`,
+            disabled: !selectedPinned && pinAtLimit,
+            'aria-pressed': selectedPinned,
+            title: selectedPinned
+              ? t('brainstorm.unpin')
+              : pinAtLimit ? t('brainstorm.pinLimit', { max: PIN_LIMIT }) : t('brainstorm.pin'),
+            onClick: (event) => {
+              event.stopPropagation()
+              togglePin(selectedNode.id)
+            },
+          }, selectedPinned ? t('brainstorm.unpin') : t('brainstorm.pin')),
+          h('span', { className: 'adw-pin-count' }, `${pins.size}/${PIN_LIMIT}`),
+          h('button', {
+            type: 'button',
+            className: 'adw-btn',
+            onClick: (event) => {
+              event.stopPropagation()
+              jumpToNode(selectedNode)
+            },
+          }, t('brainstorm.locate')),
+          h('button', {
+            type: 'button',
+            className: 'adw-btn adw-icon-btn',
+            title: t('brainstorm.clearFocus'),
+            onClick: (event) => {
+              event.stopPropagation()
+              setSelected(null)
+            },
+          }, h(Close, { size: 11 })),
+        ) : null,
+        visibleNodes.length === 0 && groupBy !== 'none'
+          ? h('div', { className: 'adw-graph-empty' }, t('brainstorm.allFolded'))
+          : null,
         h('div', { className: 'adw-graph-tools' },
-          h('button', { type: 'button', title: t('brainstorm.zoomIn'), onClick: () => zoomBy(1.15, GRAPH_W / 2, GRAPH_H / 2) }, h(Plus, { size: 12 })),
-          h('button', { type: 'button', title: t('brainstorm.zoomOut'), onClick: () => zoomBy(1 / 1.15, GRAPH_W / 2, GRAPH_H / 2) }, h(Minus, { size: 12 })),
-          h('button', { type: 'button', title: t('brainstorm.fit'), onClick: () => setView({ scale: 0.92, x: 0, y: 0 }) }, h(Fit, { size: 12 })),
+          h('button', { type: 'button', title: t('brainstorm.zoomIn'), onClick: () => zoomBy(1.15, width / 2, height / 2) }, h(Plus, { size: 12 })),
+          h('button', { type: 'button', title: t('brainstorm.zoomOut'), onClick: () => zoomBy(1 / 1.15, width / 2, height / 2) }, h(Minus, { size: 12 })),
+          h('button', { type: 'button', title: t('brainstorm.fit'), onClick: () => setView({ scale: 1, x: 0, y: 0 }) }, h(Fit, { size: 12 })),
         ),
         tip ? h('div', { className: 'adw-tip', style: { left: tip.x, top: tip.y } },
           h('div', { className: 'adw-tip-title' }, tip.node.label),
@@ -2313,9 +3085,20 @@ window.__ModuleLoader__.load({
       const initial = data?.brainstorm ?? { nodes: [], edges: [], revision: 0, updatedAt: 0 }
       const [map, setMap] = React.useState(initial)
       const [mode, setMode] = React.useState('relations')
+      const [groupBy, setGroupBy] = React.useState(() => {
+        try {
+          const saved = window.localStorage.getItem('adw:groupBy')
+          if (saved === 'kind' || saved === 'turn' || saved === 'none') return saved
+        } catch {
+          /* a restricted storage keeps the default */
+        }
+        return 'kind'
+      })
       const [filter, setFilter] = React.useState('all')
       const [query, setQuery] = React.useState('')
       const [notice, setNotice] = React.useState(null)
+      const [hasSnapshot, setHasSnapshot] = React.useState(false)
+      const [restoring, setRestoring] = React.useState(false)
 
       const nodes = map.nodes ?? []
       const edges = map.edges ?? []
@@ -2327,6 +3110,7 @@ window.__ModuleLoader__.load({
             const next = await getJson(`/brainstorm?sessionId=${encodeURIComponent(sessionId)}`)
             if (!alive) return
             setMap((current) => ((next.revision ?? 0) > (current.revision ?? 0) ? next : current))
+            setHasSnapshot(Boolean(next.hasSnapshot))
           } catch (error) {
             if (!alive) return
             setNotice(error.message)
@@ -2346,6 +3130,30 @@ window.__ModuleLoader__.load({
         if (!data?.brainstorm) return
         setMap((current) => ((data.brainstorm.revision ?? 0) > (current.revision ?? 0) ? data.brainstorm : current))
       }, [data?.brainstorm?.revision])
+
+      const chooseGroup = (value) => {
+        setGroupBy(value)
+        try {
+          window.localStorage.setItem('adw:groupBy', value)
+        } catch {
+          /* the choice still applies to this mount */
+        }
+      }
+
+      const restore = async () => {
+        if (restoring) return
+        setRestoring(true)
+        setNotice(null)
+        try {
+          const next = await postJson('/brainstorm/restore', { sessionId })
+          if (next?.map) setMap(next.map)
+          setHasSnapshot(Boolean(next?.hasSnapshot))
+        } catch (error) {
+          setNotice(error.message)
+        } finally {
+          setRestoring(false)
+        }
+      }
 
       const visibleNodes = React.useMemo(() => {
         const needle = query.trim().toLowerCase()
@@ -2382,6 +3190,17 @@ window.__ModuleLoader__.load({
           ],
           onChange: setMode,
         }),
+        mode === 'relations' && nodes.length > 0
+          ? h('div', { style: { marginTop: 8 } }, h(Segmented, {
+            value: groupBy,
+            options: [
+              { value: 'kind', label: t('brainstorm.groupKind') },
+              { value: 'turn', label: t('brainstorm.groupTurn') },
+              { value: 'none', label: t('brainstorm.groupFree') },
+            ],
+            onChange: chooseGroup,
+          }))
+          : null,
         h('div', { className: 'adw-search', style: { marginTop: 8 } },
           h(Search),
           h('input', {
@@ -2406,13 +3225,25 @@ window.__ModuleLoader__.load({
             }, option.label),
           ),
         ),
+        hasSnapshot
+          ? h('div', { style: { marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 } },
+            h('button', {
+              type: 'button',
+              className: 'adw-btn',
+              style: { height: 24, fontSize: 11 },
+              disabled: restoring,
+              onClick: restore,
+            }, restoring ? t('brainstorm.restoring') : t('brainstorm.restore')),
+            h('span', { className: 'adw-hint' }, t('brainstorm.restoreHint')),
+          )
+          : null,
         notice ? h('div', { className: 'adw-hint', style: { marginTop: 8 } }, notice) : null,
         nodes.length === 0
           ? h('div', { style: { marginTop: 10 } }, h(EmptyState, { title: t('brainstorm.emptyTitle'), body: t('brainstorm.emptyBody') }))
           : mode === 'relations'
-            ? h('div', { className: 'adw-planner-graph' }, h(RelationGraph, { nodes: visibleNodes, edges: visibleEdges, t, onLocate }))
+            ? h('div', { className: 'adw-planner-graph' }, h(RelationGraph, { sessionId, nodes: visibleNodes, edges: visibleEdges, allIds: nodes.map((node) => node.id).join('|'), groupBy, t, onLocate }))
             : h('div', { style: { marginTop: 10 } }, h(TimelineView, { nodes: visibleNodes, edges: visibleEdges, t, onLocate })),
-        nodes.length > 0 ? h('div', { className: 'adw-legend' },
+        nodes.length > 0 && groupBy === 'none' ? h('div', { className: 'adw-legend' },
           KIND_ORDER.map((kind) =>
             h('span', { key: kind, className: 'adw-legend-item' },
               h('span', { className: 'adw-dot', style: { background: kindColor(kind) } }),
@@ -2421,7 +3252,7 @@ window.__ModuleLoader__.load({
           ),
         ) : null,
         nodes.length > 0 ? h('div', { className: 'adw-hint', style: { marginTop: 4 } },
-          `${t('brainstorm.updated', { when: shortRelative(new Date(map.updatedAt || Date.now()).toISOString()) })} · ${t('brainstorm.turnCount', { turn: lastTurn })}`,
+          `${t('brainstorm.updated', { when: shortRelative(new Date(map.updatedAt || Date.now()).toISOString()) })} · ${t('brainstorm.turnCount', { turn: lastTurn })} · v${PLUGIN_VERSION}`,
         ) : null,
       )
     }
@@ -3606,7 +4437,13 @@ window.__ModuleLoader__.load({
       'brainstorm.zoomIn': 'Zoom in',
       'brainstorm.zoomOut': 'Zoom out',
       'brainstorm.fit': 'Fit view',
-      'brainstorm.clickHint': 'Click or double-click to jump to this turn',
+      'brainstorm.clickHint': 'Click to focus, double-click to jump to this turn',
+      'brainstorm.pin': 'Pin',
+      'brainstorm.unpin': 'Unpin',
+      'brainstorm.pinLimit': 'At most {max} pinned labels',
+      'brainstorm.expandAll': 'Expand all',
+      'brainstorm.collapseGroup': 'Click to collapse',
+      'brainstorm.allFolded': 'All groups are folded — expand one from the group bar.',
       'brainstorm.turnShort': 'Turn {turn}',
       'brainstorm.noFeature': 'No feature points',
       'brainstorm.turn': 'Turn {turn}',
@@ -3616,6 +4453,13 @@ window.__ModuleLoader__.load({
       'brainstorm.noSummary': 'No summary recorded for this point.',
       'brainstorm.related': 'Related points',
       'brainstorm.locate': 'Jump to conversation',
+      'brainstorm.groupKind': 'Kind',
+      'brainstorm.groupTurn': 'Turn',
+      'brainstorm.groupFree': 'Free',
+      'brainstorm.restore': 'Restore previous',
+      'brainstorm.restoring': 'Restoring…',
+      'brainstorm.restoreHint': 'Undo the last map change',
+      'brainstorm.clearFocus': 'Clear focus',
       'brainstorm.close': 'Close',
       'brainstorm.kind.idea': 'Idea',
       'brainstorm.kind.decision': 'Decision',
@@ -3796,7 +4640,13 @@ window.__ModuleLoader__.load({
       'brainstorm.zoomIn': '放大',
       'brainstorm.zoomOut': '缩小',
       'brainstorm.fit': '适应视图',
-      'brainstorm.clickHint': '单击或双击定位到这一轮对话',
+      'brainstorm.clickHint': '单击聚焦，双击跳转到这一轮对话',
+      'brainstorm.pin': '固定',
+      'brainstorm.unpin': '取消固定',
+      'brainstorm.pinLimit': '最多固定 {max} 个标签',
+      'brainstorm.expandAll': '展开全部',
+      'brainstorm.collapseGroup': '点击折叠',
+      'brainstorm.allFolded': '所有分组已折叠，点击上方分组条展开。',
       'brainstorm.turnShort': '第 {turn} 轮',
       'brainstorm.noFeature': '本轮无功能点',
       'brainstorm.turn': '第 {turn} 轮',
@@ -3806,6 +4656,13 @@ window.__ModuleLoader__.load({
       'brainstorm.noSummary': '这个功能点还没有摘要。',
       'brainstorm.related': '关联节点',
       'brainstorm.locate': '定位到对话',
+      'brainstorm.groupKind': '类型',
+      'brainstorm.groupTurn': '轮次',
+      'brainstorm.groupFree': '自由',
+      'brainstorm.restore': '恢复上一版',
+      'brainstorm.restoring': '恢复中…',
+      'brainstorm.restoreHint': '撤销最近一次图谱变更',
+      'brainstorm.clearFocus': '退出聚焦',
       'brainstorm.close': '关闭',
       'brainstorm.kind.idea': '想法',
       'brainstorm.kind.decision': '决策',
@@ -4028,7 +4885,7 @@ window.__ModuleLoader__.load({
       window.__adwStartWorkflowRole = startWorkflowRole
       // Test seam: the graph layout and the tint state machine are pure enough to
       // drive directly, and neither is reachable through a slot.
-      window.__adwTest = { createRoleTint, computeLabels }
+      window.__adwTest = { createRoleTint, computeLabels, computeRelationLayout, measureLabelWidth, lodForScale, groupAnchors }
       const saveCredential = (provider, token) => postJson('/credentials', { provider, token })
       const clearCredential = async (provider) => {
         const response = await fetch(`${API}/credentials?provider=${encodeURIComponent(provider)}`, { method: 'DELETE' })

@@ -22,6 +22,7 @@ const execFileAsync = promisify(execFile)
 
 const API_PREFIX = '/workflow/api'
 const STATE_VERSION = 2
+const PLUGIN_VERSION = '0.2.5_DEV'
 const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 const ROLES = new Set(['planner', 'architect', 'builder', 'reviewer', 'viewer'])
 const ROLE_LABEL = {
@@ -231,6 +232,14 @@ function brainstormDrop(map, refs) {
 
 function applyBrainstormOperation(state, sessionId, args, turn) {
   const op = String(args?.op ?? 'upsert')
+  const current = state.brainstorm[sessionId]
+  if (current && Array.isArray(current.nodes) && current.nodes.length > 0) {
+    // Keep one previous revision so an accidental reset or a bad merge can be
+    // undone from the Planner panel. The snapshot is additive state: the node
+    // and edge shape written by earlier versions is untouched.
+    state.brainstormHistory = state.brainstormHistory || {}
+    state.brainstormHistory[sessionId] = JSON.parse(JSON.stringify(current))
+  }
   if (op === 'reset') {
     state.brainstorm[sessionId] = { ...emptyBrainstorm(), revision: 1, updatedAt: Date.now() }
     return { op, revision: 1, nodes: 0, edges: 0, touched: [], linked: 0, removed: 'all' }
@@ -274,6 +283,7 @@ function defaultState() {
     builders: {},
     pendingBuilders: [],
     brainstorm: {},
+    brainstormHistory: {},
     updatedAt: 0,
   }
 }
@@ -287,6 +297,13 @@ function normalizeState(raw) {
     for (const [sessionId, value] of Object.entries(raw.brainstorm)) {
       if (!sessionId) continue
       brainstorm[sessionId] = normalizeBrainstorm(value)
+    }
+  }
+  const brainstormHistory = {}
+  if (raw.brainstormHistory && typeof raw.brainstormHistory === 'object') {
+    for (const [sessionId, value] of Object.entries(raw.brainstormHistory)) {
+      if (!sessionId) continue
+      brainstormHistory[sessionId] = normalizeBrainstorm(value)
     }
   }
   return {
@@ -303,6 +320,7 @@ function normalizeState(raw) {
     builders: raw.builders && typeof raw.builders === 'object' ? raw.builders : {},
     pendingBuilders: Array.isArray(raw.pendingBuilders) ? raw.pendingBuilders.filter((x) => typeof x === 'string') : [],
     brainstorm,
+    brainstormHistory,
   }
 }
 
@@ -1833,6 +1851,7 @@ function registerWorkflowTools(ctx) {
         const roles = workspace ? await listRoles(workspace) : { planner: null, architect: null, builders: [] }
         const settings = workspace ? await settingsForWorkspace(workspace) : defaultState().settings
         return pretty({
+          version: PLUGIN_VERSION,
           role: info?.role ?? null,
           workspace,
           roles,
@@ -2161,7 +2180,7 @@ async function handleApi(ctx, req, res) {
 
   try {
     if (req.method === 'GET' && path === '/health') {
-      sendJson(res, 200, { ok: true, name: 'ai-dev-workflow', now: nowIso(), stateRoot: STATE_ROOT })
+      sendJson(res, 200, { ok: true, name: 'ai-dev-workflow', version: PLUGIN_VERSION, now: nowIso(), stateRoot: STATE_ROOT })
       return
     }
     if (req.method === 'GET' && path === '/session') {
@@ -2337,11 +2356,37 @@ async function handleApi(ctx, req, res) {
       const sessionId = query.get('sessionId')
       const info = sessionInfo(sessionId)
       if (!info?.workspace) {
-        sendJson(res, 200, { sessionId: sessionId ?? null, ...emptyBrainstorm() })
+        sendJson(res, 200, { sessionId: sessionId ?? null, ...emptyBrainstorm(), hasSnapshot: false })
         return
       }
       const state = await loadState(info.workspace)
-      sendJson(res, 200, { sessionId: info.id, ...(state.brainstorm[info.id] ?? emptyBrainstorm()) })
+      const history = state.brainstormHistory?.[info.id]
+      sendJson(res, 200, {
+        sessionId: info.id,
+        ...(state.brainstorm[info.id] ?? emptyBrainstorm()),
+        hasSnapshot: Boolean(history && Array.isArray(history.nodes) && history.nodes.length > 0),
+      })
+      return
+    }
+    if (req.method === 'POST' && path === '/brainstorm/restore') {
+      const body = await readBody(req)
+      const info = sessionInfo(body.sessionId)
+      if (!info?.workspace) throw new WorkflowError(400, 'no-workspace', 'This session has no working directory.')
+      const restored = await withState(info.workspace, async (state) => {
+        const current = ensureBrainstorm(state, info.id)
+        const snapshot = state.brainstormHistory?.[info.id]
+        if (!snapshot || !Array.isArray(snapshot.nodes) || snapshot.nodes.length === 0) {
+          throw new WorkflowError(409, 'no-snapshot', 'There is no previous version of this map to restore.')
+        }
+        const previous = JSON.parse(JSON.stringify(current))
+        const next = normalizeBrainstorm(snapshot)
+        next.revision = (current.revision ?? 0) + 1
+        next.updatedAt = Date.now()
+        state.brainstorm[info.id] = next
+        state.brainstormHistory[info.id] = previous
+        return { map: next, hasSnapshot: Array.isArray(previous.nodes) && previous.nodes.length > 0 }
+      })
+      sendJson(res, 200, { ok: true, ...restored })
       return
     }
     if (req.method === 'GET' && path === '/linear/projects') {

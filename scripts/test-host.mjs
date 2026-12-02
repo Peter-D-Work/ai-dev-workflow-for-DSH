@@ -5,7 +5,8 @@
  *
  * Run: npm test  (or node scripts/test-host.mjs)
  */
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { mkdtemp, readFile, rm, stat, mkdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -125,12 +126,13 @@ globalThis.fetch = async (url, init) => {
 /* Stub ctx                                                          */
 /* ---------------------------------------------------------------- */
 
-const workspace = { id: 'w1', path: REPO, sessionIds: ['s-arch', 's-bld', 's-std', 's-plan'] }
+const workspace = { id: 'w1', path: REPO, sessionIds: ['s-arch', 's-bld', 's-std', 's-plan', 's-old'] }
 const sessions = new Map([
   ['s-arch', { id: 's-arch', header: { cwd: REPO, title: 'Architect' }, preset: 'architect' }],
   ['s-bld', { id: 's-bld', header: { cwd: REPO, title: 'Builder' }, preset: 'builder' }],
   ['s-std', { id: 's-std', header: { cwd: REPO, title: 'Standard' }, preset: 'standard' }],
   ['s-plan', { id: 's-plan', header: { cwd: REPO, title: 'Planner' }, preset: 'planner' }],
+  ['s-old', { id: 's-old', header: { cwd: REPO, title: 'Legacy Planner' }, preset: 'planner' }],
 ])
 
 let handler = null
@@ -200,6 +202,39 @@ const ctx = {
   },
   logger: { info() {} },
 }
+
+const legacyKey = createHash('sha256')
+  .update(REPO.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())
+  .digest('hex')
+  .slice(0, 24)
+const legacyStateDir = join(HOME, 'ai-dev-workflow', 'workspaces')
+await mkdir(legacyStateDir, { recursive: true })
+await writeFile(join(legacyStateDir, `${legacyKey}.json`), JSON.stringify({
+  version: 2,
+  settings: {
+    linearTeamKey: 'PD',
+    linearProjectId: 'proj-1',
+    linearProjectName: 'Project One',
+    linearProjectLocked: true,
+  },
+  sessions: {},
+  builders: {},
+  pendingBuilders: [],
+  brainstorm: {
+    's-old': {
+      nodes: [
+        { id: 'old-1', label: '旧节点一', summary: 'legacy one', kind: 'decision', status: 'decided', priority: 'now', tags: ['legacy', 'map'], turn: 2 },
+        { id: 'old-2', label: '旧节点二', summary: 'legacy two', kind: 'requirement', status: 'open', priority: null, tags: [], turn: 3 },
+      ],
+      edges: [{ from: 'old-1', to: 'old-2', kind: 'relates' }],
+      revision: 7,
+      updatedAt: 1760000000000,
+    },
+  },
+  updatedAt: 1760000000000,
+  workspace: REPO,
+  legacyExtra: { keep: true },
+}, null, 2), 'utf8')
 
 const mod = await import(pathToFileURL(join(REPO, 'index.js')).href)
 mod.apply(ctx)
@@ -364,6 +399,13 @@ async function stateText() {
   return (await stateSnapshot()).text
 }
 
+// stateSnapshot prefixes each file with "name:mtime:"; the suite keeps one file.
+async function stateJson() {
+  const text = await stateText()
+  const start = text.indexOf('{')
+  return start < 0 ? null : JSON.parse(text.slice(start))
+}
+
 const settingsWrite = await call('/settings', { method: 'POST', body: { sessionId: 's-std', linearTeamKey: 'PD' } })
 check('POST /settings answers with the saved settings', settingsWrite.json?.settings?.linearTeamKey === 'PD', JSON.stringify(settingsWrite.json))
 check('POST /settings persists', (await stateText()).includes('"linearTeamKey": "PD"'))
@@ -430,11 +472,107 @@ const afterUpsert = await stateText()
 check('workflow_brainstorm persists nodes and edges', afterUpsert.includes('Smoke node') && afterUpsert.includes('"kind": "relates"'), afterUpsert.slice(0, 200))
 
 await brainstorm.execute({ op: 'drop', ids: ['Second node'] }, plannerExec)
-const afterDrop = await stateText()
-check('workflow_brainstorm persists a drop', afterDrop.includes('Smoke node') && !afterDrop.includes('Second node'))
+const afterDropState = await stateJson()
+const droppedMap = afterDropState.brainstorm?.['s-plan']
+check(
+  'workflow_brainstorm persists a drop',
+  droppedMap?.nodes?.length === 1 && droppedMap.nodes[0].label === 'Smoke node',
+  JSON.stringify(droppedMap?.nodes),
+)
+check(
+  'the previous map revision is snapshotted',
+  afterDropState.brainstormHistory?.['s-plan']?.nodes?.length === 2,
+  JSON.stringify(afterDropState.brainstormHistory?.['s-plan']?.nodes?.length),
+)
 
 const brainstormRead = await call('/brainstorm?sessionId=s-plan')
 check('GET /brainstorm returns the map', brainstormRead.json?.nodes?.length === 1, JSON.stringify(brainstormRead.json?.nodes?.length))
+check('GET /brainstorm reports the snapshot', brainstormRead.json?.hasSnapshot === true, JSON.stringify(brainstormRead.json?.hasSnapshot))
+
+const restore = await call('/brainstorm/restore', { method: 'POST', body: { sessionId: 's-plan' } })
+check(
+  'POST /brainstorm/restore brings the previous map back',
+  restore.json?.map?.nodes?.length === 2 && restore.json.map.nodes.some((node) => node.label === 'Second node'),
+  JSON.stringify(restore.json?.error ?? restore.json?.map?.nodes?.length),
+)
+const restoredRead = await call('/brainstorm?sessionId=s-plan')
+check(
+  'the restored map survives a re-read and stays undoable',
+  restoredRead.json?.nodes?.length === 2 && restoredRead.json?.hasSnapshot === true,
+  JSON.stringify({ nodes: restoredRead.json?.nodes?.length, hasSnapshot: restoredRead.json?.hasSnapshot }),
+)
+
+/* ---------------------------------------------------------------- */
+/* Upgrade compatibility: a v0.2.4 map must load and stay editable   */
+/* ---------------------------------------------------------------- */
+
+// The state file was seeded before the module loaded, in the exact shape the
+// previous release wrote: no brainstormHistory, no new node fields.
+const legacyRead = await call('/brainstorm?sessionId=s-old')
+check(
+  'a v0.2.4 map loads with every node and edge intact',
+  legacyRead.json?.nodes?.length === 2
+    && legacyRead.json?.edges?.length === 1
+    && legacyRead.json?.revision === 7
+    && legacyRead.json?.hasSnapshot === false,
+  JSON.stringify({
+    nodes: legacyRead.json?.nodes?.length,
+    edges: legacyRead.json?.edges?.length,
+    revision: legacyRead.json?.revision,
+    hasSnapshot: legacyRead.json?.hasSnapshot,
+  }),
+)
+const legacyNode = legacyRead.json?.nodes?.[0]
+check(
+  'the old node fields survive normalization',
+  legacyNode?.priority === 'now'
+    && legacyNode?.tags?.join(',') === 'legacy,map'
+    && legacyNode?.turn === 2
+    && legacyNode?.status === 'decided',
+  JSON.stringify(legacyNode),
+)
+
+const legacyState = await stateJson()
+check(
+  'an old state file keeps unknown top-level fields',
+  legacyState?.legacyExtra?.keep === true && legacyState?.version === 2,
+  JSON.stringify({ version: legacyState?.version, legacyExtra: legacyState?.legacyExtra }),
+)
+
+await brainstorm.execute({
+  nodes: [{ label: '旧节点三', summary: 'added after the upgrade', kind: 'idea', status: 'open', turn: 4 }],
+  edges: [{ from: 'old-1', to: '旧节点三', kind: 'relates' }],
+}, { agent: { session: sessions.get('s-old') } })
+const legacyAfter = await stateJson()
+const legacyMap = legacyAfter?.brainstorm?.['s-old']
+const legacyHistory = legacyAfter?.brainstormHistory?.['s-old']
+check(
+  'the first write after the upgrade keeps the old nodes',
+  legacyMap?.nodes?.length === 3
+    && legacyMap.nodes.some((node) => node.label === '旧节点一')
+    && legacyMap.edges?.length === 2,
+  JSON.stringify({ nodes: legacyMap?.nodes?.length, edges: legacyMap?.edges?.length }),
+)
+check(
+  'the first write snapshots the old map, not an empty one',
+  legacyHistory?.nodes?.length === 2
+    && legacyHistory.nodes.some((node) => node.label === '旧节点二'),
+  JSON.stringify(legacyHistory?.nodes?.length),
+)
+check(
+  'unknown fields survive a save',
+  legacyAfter?.legacyExtra?.keep === true,
+  JSON.stringify(legacyAfter?.legacyExtra),
+)
+
+const legacyRestore = await call('/brainstorm/restore', { method: 'POST', body: { sessionId: 's-old' } })
+check(
+  'restore on an upgraded map returns the v0.2.4 content',
+  legacyRestore.json?.map?.nodes?.length === 2
+    && legacyRestore.json.map.nodes.some((node) => node.label === '旧节点一')
+    && legacyRestore.json.map.nodes.some((node) => node.label === '旧节点二'),
+  JSON.stringify(legacyRestore.json?.map?.nodes?.map((node) => node.label)),
+)
 
 /* ---------------------------------------------------------------- */
 /* Concurrency: parallel reads must not deadlock or interleave badly  */

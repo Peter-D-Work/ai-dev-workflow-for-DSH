@@ -131,6 +131,56 @@ and links the ones that relate.
 The map is stored per Planner session under the workspace state file, so it
 survives restarts but belongs to that Planner.
 
+### v0.2.5_DEV: readable map at scale
+
+The demo build keeps the same node/edge data (state version 2, no migration) but
+changes how the map is laid out and drawn:
+
+- **Real canvas.** The layout uses the panel's measured size instead of a fixed
+  360×420, so a wider sidebar yields a wider map.
+- **Measured labels.** Label boxes come from text measurement (canvas, with a
+  CJK-aware estimate as fallback), so a Chinese label reserves the width it
+  actually paints. Priority decides which labels survive; inside a cluster a
+  label that cannot fit is hidden and still appears on hover.
+- **Constellation.** The largest group holds the centre and the other groups
+  orbit it on an ellipse, each in a soft hull instead of a card. Faint
+  cross-group edges tie the satellites to the hub, so the layout reads as one
+  constellation rather than a grid of boxes. The hub gets a soft radial glow and
+  the satellites ride a faint dashed orbit.
+- **Label association.** Every visible label carries a 3% tint of its node
+  colour. Zoom stops growing type and dots at 1.24× (about 13px, the conversation
+  font size); past that only the spacing grows, so labels drift apart while each
+  one stays visually attached to its own dot.
+- **Group bar.** A strip of chips above the map replaces the old floating
+  captions: colour, name and count per group. Clicking a chip folds that group;
+  a folded group leaves the orbit and the largest remaining group becomes the new
+  centre. **Expand all** appears at the end of the strip while anything is folded.
+- **Relations.** Intra-group edges stay solid; cross-group edges are drawn very
+  faintly and light up while hovering or focusing, so the constellation reads as
+  one network without turning into a web of hard diagonals.
+- **Semantic zoom.** Detail (>1.22) labels every visible point; the other tiers
+  use the label budget. Tier switches keep hysteresis so the wheel does not
+  strobe labels.
+- **Focus.** Click a point to keep only it and its direct neighbours bright; Esc,
+  the × tool or an empty-canvas click returns to the full map. The focused ego
+  network keeps all of its labels. The focus bar offers the turn jump, the pin
+  toggle and the pin counter.
+- **Pinned labels.** Pin a focused point to keep its label in every zoom tier;
+  the layout reserves space for pinned labels and marks them with a thin ring and
+  a bolder label. The cap is 12, the focus bar shows `n/12`, and the pin button
+  disables with a reason at the cap. Pins are per Planner session and pruned when
+  a node disappears. Focus mode still hides non-neighbour labels by design.
+- **Behaviour change.** A single click now focuses a point; double-click, Enter
+  on the focus bar's **Jump** action (or the jump button) goes back to the turn.
+  This keeps pinning from scrolling the conversation away.
+- **Persistence.** Folded groups (per grouping mode) and pins are stored in
+  `localStorage` per Planner session (`adw:collapsed:<id>`, `adw:pins:<id>`), so
+  they survive a refresh but never travel with the map data.
+- **Restore.** The Host keeps one previous map revision per Planner session
+  (`brainstormHistory`, additive state). If a reset or a bad merge loses points,
+  **Restore previous** in the panel swaps it back; pressing it again redoes.
+- The panel footer shows `v0.2.5_DEV` so the build under test is unambiguous.
+
 ### Architect: Git and Linear tabs
 
 The Architect side panel has two tabs:
