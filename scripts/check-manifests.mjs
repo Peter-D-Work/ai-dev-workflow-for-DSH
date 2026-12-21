@@ -42,6 +42,14 @@ for (const file of jsonFiles) {
   }
 }
 
+// DSH 0.3 removed this package: a preset that still declares it fails to mount
+// with `agent-preset/invalid: ... never started`.
+const patch = await readFile(join(REPO, 'cordis.patch.yml'), 'utf8')
+if (patch.includes('@deepseek-ai/dsh-tool-working-directory')) {
+  console.error('FAIL cordis.patch.yml names @deepseek-ai/dsh-tool-working-directory, which DSH 0.3 no longer ships')
+  failed += 1
+}
+
 if (failed > 0) {
   console.error(`\n${failed} manifest problem(s); DSH would refuse to load the bundle`)
   process.exit(1)

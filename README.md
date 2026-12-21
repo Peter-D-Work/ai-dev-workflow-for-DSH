@@ -131,11 +131,15 @@ and links the ones that relate.
 The map is stored per Planner session under the workspace state file, so it
 survives restarts but belongs to that Planner.
 
-### v0.2.5-dev: readable map at scale
+### v0.2.6-dev: readable map at scale
 
 The demo build keeps the same node/edge data (state version 2, no migration) but
 changes how the map is laid out and drawn:
 
+- **DSH 0.3 compatibility.** DSH 0.3 removed `@deepseek-ai/dsh-tool-working-directory`.
+  The Architect and Builder presets no longer declare that row; the
+  `workingDirectory` Host service and the base profile's working-directory
+  context still supply the session directory. Verified against DSH 0.3.0-rc.4.
 - **Real canvas.** The layout uses the panel's measured size instead of a fixed
   360×420, so a wider sidebar yields a wider map.
 - **Measured labels.** Label boxes come from text measurement (canvas, with a
@@ -179,7 +183,7 @@ changes how the map is laid out and drawn:
 - **Restore.** The Host keeps one previous map revision per Planner session
   (`brainstormHistory`, additive state). If a reset or a bad merge loses points,
   **Restore previous** in the panel swaps it back; pressing it again redoes.
-- The panel footer shows `v0.2.5-dev` so the build under test is unambiguous.
+- The panel footer shows `v0.2.6-dev` so the build under test is unambiguous.
 
 ### Architect: Git and Linear tabs
 
@@ -318,7 +322,8 @@ plugin_manager action=install_bundle target=<absolute path to the clone>
 
 ### Requirements
 
-- DeepSeek Harness `0.2.x` (built and verified against `0.2.2-rc.5`).
+- DeepSeek Harness `0.3.x` (built and verified against `0.3.0-rc.4`). The last
+  build verified on the 0.2 line is `v0.2.5-dev`.
 - `git` on PATH for the Architect Git tab; Node built-ins only otherwise.
 - Linear and GitHub credentials are **not** needed to install. Configure them
   after install from the Architect panel.
