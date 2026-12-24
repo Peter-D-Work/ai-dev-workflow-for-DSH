@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
     const ROLE_TINT_ALPHA = 3
 
     /** Demo build marker, shown in the Planner map footer. */
-    const PLUGIN_VERSION = '0.2.6-dev'
+    const PLUGIN_VERSION = '0.2.7-dev'
 
     /**
      * Agent glyphs, verbatim from `icons/*.svg` (regenerate with `npm run icons`).

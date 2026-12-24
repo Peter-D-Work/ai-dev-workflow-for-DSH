@@ -33,9 +33,9 @@ credentials, tools, workspace and web-server services DSH already provides.
 | Preset | Name | Tools | Responsibility |
 |---|---|---|---|
 | `planner` | Planner | web, ask-user, todo, skill, `workflow_issues`, `workflow_issue`, `workflow_brainstorm` | Product discovery, feature map, triage, prioritization, human/external guidance, approved Architect handoff. No filesystem, no shell, no Linear writes. |
-| `architect` | Architect | read-only fs/search, working-directory, `workflow_issues`, `workflow_issue*`, `workflow_git_tree`, subagent (viewer) | Ground a requirement in the repository, design executable Linear issues with `planned_against` and Change Surface, then stop at the human gate. |
-| `builder` | Builder | full fs, shell, jobs, todo, web, present, `workflow_issue`, `workflow_review_context`, subagent (reviewer/viewer) | Implement exactly one bound Linear issue, freshness check, self-test, then a fresh independent Reviewer PASS. |
-| `reviewer` | Reviewer (subagent) | read-only fs/search, shell for non-destructive verification, `workflow_issue` | Temporary independent acceptance verification. Returns `STATUS: PASS`, `FAIL` or `BLOCKED`. |
+| `architect` | Architect | read-only fs/search, `workflow_issues`, `workflow_issue*`, `workflow_git_tree`, `workflow_pr_status`, `workflow_pr_merge`, `workflow_delivery_state`, `workflow_record_review`, subagent (viewer, builder, reviewer) | Ground a requirement in the repository, design executable Linear issues, then stop at the human gate — or take over delivery in proxy mode: Builder → Reviewer → PR wait & merge → Linear state. |
+| `builder` | Builder | full fs, shell, jobs, todo, web, present, `workflow_issue`, `workflow_claim_issue`, `workflow_delivery_state`, `workflow_review_context`, `workflow_pr_status`, `workflow_pr_create`, subagent (reviewer/viewer) | Implement exactly one bound Linear issue, freshness check, self-test, then a fresh independent Reviewer PASS. In dispatched `执行（ID）` mode it also commits, pushes and opens a PR. |
+| `reviewer` | Reviewer (subagent) | read-only fs/search, shell for non-destructive verification, `workflow_issue`, `workflow_review_context`, `workflow_delivery_state`, `workflow_record_review`, `workflow_pr_status` | Temporary independent acceptance verification. Returns `STATUS: PASS`, `FAIL` or `BLOCKED` and records it. |
 | `viewer` | Repo viewer (subagent) | read-only fs/search, shell for reads | Temporary focused repository investigation for Architect. Returns evidence only. |
 
 Reviewer and viewer are started through the `subagent` tool; they are not
@@ -111,6 +111,40 @@ shows:
 The Builder persona re-reads the issue before review, so context compression
 does not weaken acceptance discipline.
 
+### Architect proxy mode (托管交付)
+
+You can ask Architect to take over an issue and move it from one state to another
+(for example "把 ENG-142 从 Todo 推进到 Done"). Architect then coordinates the
+delivery instead of implementing it:
+
+1. Ground the request: read the issue, current state and target state. If the
+   target, scope or a required decision is ambiguous, it stops and asks you with
+   `ask_user_question`.
+2. Start a Builder subagent with `agent_preset: "builder"` and the prompt exactly
+   `执行（ENG-142）`. Builder claims the issue (`workflow_claim_issue`), implements,
+   self-tests, commits, pushes `git push -u origin HEAD` (on a feature branch such
+   as `adw/ENG-142` when needed) and, for PR/CI projects, creates a PR with
+   `workflow_pr_create`.
+3. Start a fresh Reviewer subagent with `agent_preset: "reviewer"` and the prompt
+   exactly `验收（ENG-142）`. Reviewer independently verifies the issue (including
+   the committed diff and PR/CI state) and records the verdict with
+   `workflow_record_review`.
+4. On `STATUS: PASS`: call `workflow_pr_merge` when the project uses a GitHub
+   PR/CI flow — it waits for CI checks to pass and merges the PR (squash by
+   default); then move the Linear issue to the requested target state with
+   `workflow_issue_update`. On `STATUS: FAIL`: a fresh Builder round reads the
+   recorded failure through `workflow_delivery_state` and fixes it; up to 3
+   rounds. On `STATUS: BLOCKED` or any user-owned decision: Architect stops,
+   reports the blocker and waits for your answer.
+
+The subagent prompt contains only the issue command; context travels through the
+issue, Git state, PR/CI and the delivery record (`deliveries` in workspace state).
+`workflow_pr_merge` never merges on a failing or pending CI result — it returns
+`ci-failed`, `timeout`, `merge-not-allowed` or `no-open-pr` instead. A GitHub
+token (or `gh` login) is needed for the PR tools. Standalone Builders started
+from the workflow menu keep their existing flow, including the mandatory Reviewer
+gate and the issue banner/panel.
+
 ### Planner: feature map
 
 The right-sidebar **feature map** turns the conversation into a relationship
@@ -131,10 +165,16 @@ and links the ones that relate.
 The map is stored per Planner session under the workspace state file, so it
 survives restarts but belongs to that Planner.
 
-### v0.2.6-dev: readable map at scale
+### v0.2.7-dev: readable map at scale
 
 The demo build keeps the same node/edge data (state version 2, no migration) but
 changes how the map is laid out and drawn:
+
+- **Architect proxy mode.** Architect can take over an issue and run Builder and
+  Reviewer as subagents, then wait for PR/CI and merge automatically. See
+  "Architect proxy mode" above for the full protocol and new Host tools
+  (`workflow_claim_issue`, `workflow_delivery_state`, `workflow_record_review`,
+  `workflow_pr_status`, `workflow_pr_create`, `workflow_pr_merge`).
 
 - **DSH 0.3 compatibility.** DSH 0.3 removed `@deepseek-ai/dsh-tool-working-directory`.
   The Architect and Builder presets no longer declare that row; the
@@ -183,7 +223,7 @@ changes how the map is laid out and drawn:
 - **Restore.** The Host keeps one previous map revision per Planner session
   (`brainstormHistory`, additive state). If a reset or a bad merge loses points,
   **Restore previous** in the panel swaps it back; pressing it again redoes.
-- The panel footer shows `v0.2.6-dev` so the build under test is unambiguous.
+- The panel footer shows `v0.2.7-dev` so the build under test is unambiguous.
 
 ### Architect: Git and Linear tabs
 

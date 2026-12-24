@@ -22,7 +22,7 @@ const execFileAsync = promisify(execFile)
 
 const API_PREFIX = '/workflow/api'
 const STATE_VERSION = 2
-const PLUGIN_VERSION = '0.2.6-dev'
+const PLUGIN_VERSION = '0.2.7-dev'
 const LINEAR_ENDPOINT = 'https://api.linear.app/graphql'
 const ROLES = new Set(['planner', 'architect', 'builder', 'reviewer', 'viewer'])
 const ROLE_LABEL = {
@@ -284,6 +284,7 @@ function defaultState() {
     pendingBuilders: [],
     brainstorm: {},
     brainstormHistory: {},
+    deliveries: {},
     updatedAt: 0,
   }
 }
@@ -306,6 +307,21 @@ function normalizeState(raw) {
       brainstormHistory[sessionId] = normalizeBrainstorm(value)
     }
   }
+  const deliveries = {}
+  if (raw.deliveries && typeof raw.deliveries === 'object') {
+    for (const [issueId, value] of Object.entries(raw.deliveries)) {
+      if (!issueId || !value || typeof value !== 'object') continue
+      const review = value.review && typeof value.review === 'object'
+        ? {
+            status: ['PASS', 'FAIL', 'BLOCKED'].includes(value.review.status) ? value.review.status : 'BLOCKED',
+            report: String(value.review.report ?? '').slice(0, 20000),
+            round: Number.isFinite(value.review.round) ? value.review.round : 0,
+            recordedAt: Number.isFinite(value.review.recordedAt) ? value.review.recordedAt : 0,
+          }
+        : null
+      deliveries[issueId] = { ...value, review }
+    }
+  }
   return {
     ...base,
     ...raw,
@@ -321,6 +337,7 @@ function normalizeState(raw) {
     pendingBuilders: Array.isArray(raw.pendingBuilders) ? raw.pendingBuilders.filter((x) => typeof x === 'string') : [],
     brainstorm,
     brainstormHistory,
+    deliveries,
   }
 }
 
@@ -1524,6 +1541,32 @@ async function gitDiff(workspace, maxChars = 60000) {  if (!workspace) return { 
 const githubCache = new Map()
 
 /**
+ * Best-effort base branch for reviewing a committed feature branch.
+ * Returns a git ref such as `origin/main`, or null when nothing can be guessed.
+ */
+async function detectGitBase(workspace) {
+  const candidates = []
+  try {
+    const symbolic = (await git(workspace, ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'])).trim()
+    if (symbolic) candidates.push(symbolic)
+  } catch {
+    /* no origin/HEAD symbolic ref */
+  }
+  for (const name of ['origin/main', 'origin/master', 'main', 'master']) {
+    if (!candidates.includes(name)) candidates.push(name)
+  }
+  for (const ref of candidates) {
+    try {
+      await git(workspace, ['rev-parse', '--verify', `${ref}^{commit}`])
+      return ref
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  return null
+}
+
+/**
  * Optional GitHub metadata for the Architect panel. The branch/commit tree
  * itself is always read from the local checkout; this adds the repository's
  * default branch and open pull requests when a token is configured.
@@ -1611,6 +1654,265 @@ async function githubSummary(remote) {
     }
     githubCache.set(cacheKey, { at: Date.now(), value })
     return value
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* GitHub delivery: PR status, PR create, CI wait and merge           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Auth for the delivery tools: resolve deeply once (stored key -> environment ->
+ * gh -> non-interactive git credential), then reuse the cached answer. A deep
+ * probe on every poll would re-run `gh --version` and the credential helper.
+ */
+async function githubDeliveryAuth() {
+  if (githubAuthCache.filled && githubAuthCache.value?.token) return githubAuthCache.value
+  return detectGithubAuth(true)
+}
+
+/**
+ * Generic GitHub REST call for the delivery tools. Credential resolution goes
+ * deep (stored key -> environment -> gh -> non-interactive git credential) so a
+ * token saved by Git Credential Manager is usable too.
+ */
+async function githubRest(path, options = {}) {
+  const auth = await githubDeliveryAuth()
+  const token = auth?.token
+  if (!token) {
+    throw new WorkflowError(400, 'github-not-configured', 'No GitHub token is available. Connect a GitHub credential in the Architect panel, or sign in with `gh auth login`.')
+  }
+  const method = options.method ?? 'GET'
+  const headers = {
+    accept: 'application/vnd.github+json',
+    authorization: `Bearer ${token}`,
+    'user-agent': 'dsh-ai-dev-workflow',
+    'x-github-api-version': '2022-11-28',
+  }
+  if (options.body !== undefined) headers['content-type'] = 'application/json'
+  let response
+  try {
+    response = await fetch(`https://api.github.com${path}`, {
+      method,
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(options.timeoutMs ?? 20000),
+    })
+  } catch (error) {
+    throw new WorkflowError(502, 'github-unreachable', `GitHub request failed: ${error.message}`)
+  }
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok) {
+    const detail = payload?.message ? `: ${payload.message}` : ''
+    if (response.status === 401) throw new WorkflowError(401, 'github-unauthorized', `GitHub rejected the token (401)${detail}. Replace it in the Architect panel.`)
+    if (response.status === 403) throw new WorkflowError(403, 'github-forbidden', `GitHub refused the request (403)${detail}; the token may lack repository access or the rate limit is exhausted.`)
+    if (response.status === 404) throw new WorkflowError(404, 'github-not-found', `GitHub resource not found (404)${detail}.`)
+    throw new WorkflowError(response.status === 405 || response.status === 409 || response.status === 422 ? response.status : 502, 'github-http-error', `GitHub returned HTTP ${response.status}${detail}.`)
+  }
+  return payload
+}
+
+function mapGithubPull(pull) {
+  return {
+    number: pull?.number ?? null,
+    url: pull?.html_url ?? null,
+    title: pull?.title ?? '',
+    state: pull?.state ?? null,
+    draft: Boolean(pull?.draft),
+    head: pull?.head?.ref ?? null,
+    headSha: pull?.head?.sha ?? null,
+    base: pull?.base?.ref ?? null,
+    mergeable: pull?.mergeable ?? null,
+    mergeableState: pull?.mergeable_state ?? null,
+    author: pull?.user?.login ?? null,
+    updatedAt: pull?.updated_at ?? null,
+  }
+}
+
+async function githubWorkspaceContext(workspace, options = {}) {
+  const info = await gitInfo(workspace, { graph: false })
+  const branch = String(options.branch ?? info.branch ?? '').trim()
+  let headSha = ''
+  if (info.isRepo && info.root) {
+    headSha = (await git(info.root, ['rev-parse', 'HEAD']).catch(() => '')).trim()
+  }
+  return {
+    isRepo: Boolean(info.isRepo),
+    root: info.root ?? null,
+    remote: info.remote ?? null,
+    slug: info.github || githubSlug(info.remote),
+    branch,
+    headSha,
+  }
+}
+
+async function githubOpenPull(slug, branch) {
+  if (!slug || !branch) return null
+  const owner = slug.split('/')[0]
+  const pulls = await githubRest(`/repos/${slug}/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}&per_page=10`)
+  if (!Array.isArray(pulls)) return null
+  const match = pulls.find((pull) => pull?.head?.ref === branch) ?? (pulls.length > 0 ? pulls[0] : null)
+  return match ? mapGithubPull(match) : null
+}
+
+/**
+ * Summarise GitHub check-runs and commit statuses into one verdict:
+ * `failure` when anything failed, `pending` while something is still running,
+ * `success` when everything completed, or `none` when the commit carries no CI.
+ */
+function summarizeGithubChecks(checkRuns, combined) {
+  const runs = Array.isArray(checkRuns?.check_runs) ? checkRuns.check_runs : []
+  const statuses = Array.isArray(combined?.statuses) ? combined.statuses : []
+  const checks = []
+  let passed = 0
+  let failed = 0
+  let pending = 0
+  for (const run of runs) {
+    const done = run?.status === 'completed'
+    const ok = done && ['success', 'neutral', 'skipped'].includes(String(run?.conclusion))
+    if (!done) pending += 1
+    else if (ok) passed += 1
+    else failed += 1
+    checks.push({
+      name: run?.name ?? 'check',
+      type: 'check_run',
+      status: run?.status ?? null,
+      conclusion: run?.conclusion ?? null,
+      url: run?.html_url ?? run?.details_url ?? null,
+    })
+  }
+  for (const status of statuses) {
+    const state = String(status?.state ?? '')
+    if (state === 'success') passed += 1
+    else if (state === 'pending') pending += 1
+    else failed += 1
+    checks.push({
+      name: status?.context ?? 'status',
+      type: 'status',
+      status: state || null,
+      conclusion: state || null,
+      url: status?.target_url ?? null,
+    })
+  }
+  const total = checks.length
+  const state = total === 0 ? 'none' : failed > 0 ? 'failure' : pending > 0 ? 'pending' : 'success'
+  return { state, total, passed, failed, pending, checks: checks.slice(0, 40) }
+}
+
+async function githubPullStatus(workspace, options = {}) {
+  const ctx = await githubWorkspaceContext(workspace, options)
+  const base = { repo: ctx.slug, branch: ctx.branch, headSha: ctx.headSha }
+  if (!ctx.isRepo) return { ...base, configured: false, pr: null, ci: null, error: 'This session has no Git checkout.' }
+  if (!ctx.slug) return { ...base, configured: false, pr: null, ci: null, error: 'The origin remote is not a github.com repository.' }
+  const auth = await githubDeliveryAuth()
+  if (!auth?.token) {
+    return { ...base, configured: false, pr: null, ci: null, error: 'No GitHub token is available. Connect a GitHub credential in the Architect panel or sign in with gh.' }
+  }
+  try {
+    const pr = await githubOpenPull(ctx.slug, ctx.branch)
+    if (!pr) return { ...base, configured: true, pr: null, ci: null, error: null }
+    const sha = pr.headSha || ctx.headSha
+    if (!sha) return { ...base, configured: true, pr, ci: null, error: 'The pull request has no head commit SHA.' }
+    const [checkRuns, combined] = await Promise.all([
+      githubRest(`/repos/${ctx.slug}/commits/${sha}/check-runs?per_page=100`).catch(() => null),
+      githubRest(`/repos/${ctx.slug}/commits/${sha}/status`).catch(() => null),
+    ])
+    return { ...base, configured: true, pr, ci: summarizeGithubChecks(checkRuns, combined), error: null }
+  } catch (error) {
+    return { ...base, configured: true, pr: null, ci: null, error: error.message }
+  }
+}
+
+async function githubCreatePull(workspace, input = {}) {
+  const ctx = await githubWorkspaceContext(workspace, input)
+  if (!ctx.isRepo) throw new WorkflowError(400, 'not-a-repo', 'This session has no Git checkout.')
+  if (!ctx.slug) throw new WorkflowError(400, 'no-github-remote', 'The origin remote is not a github.com repository.')
+  if (!ctx.branch || ctx.branch === 'HEAD') throw new WorkflowError(400, 'no-branch', 'The checkout is not on a branch. Push a feature branch first.')
+  const auth = await githubDeliveryAuth()
+  if (!auth?.token) {
+    throw new WorkflowError(400, 'github-not-configured', 'No GitHub token is available. Connect a GitHub credential in the Architect panel or sign in with gh.')
+  }
+  const identifier = String(input.identifier ?? '').trim()
+  const existing = await githubOpenPull(ctx.slug, ctx.branch)
+  if (existing) return { created: false, pr: existing, branch: ctx.branch, repo: ctx.slug }
+  let base = String(input.base ?? '').trim()
+  if (!base) {
+    const repo = await githubRest(`/repos/${ctx.slug}`)
+    base = String(repo?.default_branch ?? '').trim()
+  }
+  if (!base) throw new WorkflowError(400, 'github-base-unknown', 'Could not determine the PR base branch; pass base explicitly.')
+  if (base === ctx.branch) {
+    throw new WorkflowError(400, 'github-same-branch', `The current branch "${ctx.branch}" is the base branch. Commit to and push a feature branch first.`)
+  }
+  const title = String(input.title ?? (identifier ? `${identifier}` : '')).trim().slice(0, 200)
+  if (!title) throw new WorkflowError(400, 'github-title-required', 'A pull request title is required.')
+  const body = String(input.body ?? (identifier ? `Implements ${identifier}.` : '')).slice(0, 20000)
+  const created = await githubRest(`/repos/${ctx.slug}/pulls`, {
+    method: 'POST',
+    body: { title, head: ctx.branch, base, body, draft: Boolean(input.draft) },
+  })
+  const pr = mapGithubPull(created)
+  githubCache.clear()
+  return { created: true, pr, branch: ctx.branch, repo: ctx.slug }
+}
+
+/**
+ * Wait for the pull request's CI checks, then merge it. A failing check or a
+ * timeout returns a structured verdict instead of merging; nothing here ever
+ * bypasses the checks or force-merges.
+ */
+async function githubWaitAndMerge(workspace, options = {}) {
+  const timeoutMs = Math.min(Math.max(Number(options.timeoutMs ?? 600000), 500), 1800000)
+  const pollMs = Math.min(Math.max(Number(options.pollMs ?? 5000), 50), 60000)
+  const ctx = await githubWorkspaceContext(workspace, options)
+  if (!ctx.isRepo) return { merged: false, reason: 'not-a-repo', repo: ctx.slug, branch: ctx.branch }
+  if (!ctx.slug) return { merged: false, reason: 'no-github-remote', repo: ctx.slug, branch: ctx.branch }
+  const deadline = Date.now() + timeoutMs
+  let lastMergeError = null
+  while (true) {
+    const status = await githubPullStatus(workspace, options)
+    if (!status.configured) {
+      return { merged: false, reason: 'github-not-configured', error: status.error, repo: ctx.slug, branch: ctx.branch }
+    }
+    if (!status.pr) {
+      if (status.error) return { merged: false, reason: 'pr-status-error', error: status.error, repo: ctx.slug, branch: ctx.branch }
+      return { merged: false, reason: 'no-open-pr', repo: ctx.slug, branch: ctx.branch }
+    }
+    if (status.error) return { merged: false, reason: 'pr-status-error', error: status.error, pr: status.pr, repo: ctx.slug, branch: ctx.branch }
+    if (status.ci?.state === 'failure') {
+      return { merged: false, reason: 'ci-failed', pr: status.pr, ci: status.ci }
+    }
+    if (status.ci?.state === 'success' || status.ci?.state === 'none') {
+      try {
+        const result = await githubRest(`/repos/${ctx.slug}/pulls/${status.pr.number}/merge`, {
+          method: 'PUT',
+          body: { merge_method: options.mergeMethod || 'squash' },
+        })
+        githubCache.clear()
+        return { merged: true, reason: 'merged', pr: status.pr, ci: status.ci, merge: { sha: result?.sha ?? null, message: result?.message ?? null } }
+      } catch (error) {
+        lastMergeError = error.message
+        if (![405, 409].includes(error.status)) {
+          return { merged: false, reason: 'merge-failed', error: error.message, pr: status.pr, ci: status.ci }
+        }
+      }
+    }
+    if (Date.now() >= deadline) {
+      return {
+        merged: false,
+        reason: lastMergeError ? 'merge-not-allowed' : 'timeout',
+        error: lastMergeError,
+        pr: status.pr,
+        ci: status.ci,
+        waitedMs: timeoutMs,
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, Math.max(10, deadline - Date.now()))))
   }
 }
 
@@ -1957,18 +2259,54 @@ function registerWorkflowTools(ctx) {
     }),
     toolDefinition({
       name: 'workflow_review_context',
-      description: 'Builder/Reviewer: collect the implementation evidence for a review round — the Linear issue, Git status, diff stat and the current diff.',
+      description: 'Builder/Reviewer: collect the implementation evidence for a review round — the Linear issue, Git status, working-tree diff and the committed diff of the current branch against its base (or the base you pass).',
       properties: {
         identifier: { type: 'string', description: 'Linear issue identifier being reviewed.' },
         maxDiffChars: { type: 'number', description: 'Maximum diff characters to include (default 50000).' },
+        base: { type: 'string', description: 'Optional base git ref for the committed diff, for example origin/main. Defaults to origin/HEAD, origin/main or origin/master when one exists.' },
       },
       required: ['identifier'],
       async run(args, exec) {
         requireRole(exec, ['builder', 'reviewer'], 'workflow_review_context')
         const workspace = callingWorkspace(exec)
         const issue = await linearIssueByIdentifier(args.identifier)
-        const diff = await gitDiff(workspace, Math.min(Math.max(Number(args.maxDiffChars ?? 50000), 2000), 120000))
-        return pretty({ issue, git: diff })
+        const limit = Math.min(Math.max(Number(args.maxDiffChars ?? 50000), 2000), 120000)
+        const diff = await gitDiff(workspace, limit)
+        let committed = null
+        if (workspace) {
+          try {
+            const root = (await git(workspace, ['rev-parse', '--show-toplevel'])).trim()
+            const branch = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD']).catch(() => '')).trim()
+            const head = (await git(root, ['rev-parse', 'HEAD']).catch(() => '')).trim()
+            const baseRef = String(args.base ?? '').trim() || await detectGitBase(root)
+            if (baseRef) {
+              try {
+                const mergeBase = (await git(root, ['merge-base', baseRef, 'HEAD'])).trim()
+                const [stat, committedDiff, log] = await Promise.all([
+                  git(root, ['diff', `${mergeBase}..HEAD`, '--stat']).catch(() => ''),
+                  git(root, ['diff', `${mergeBase}..HEAD`, '--no-color', '--no-ext-diff']).catch(() => ''),
+                  git(root, ['log', '--oneline', `${mergeBase}..HEAD`]).catch(() => ''),
+                ])
+                const truncated = committedDiff.length > limit
+                committed = {
+                  base: baseRef,
+                  mergeBase,
+                  stat: stat.trimEnd(),
+                  diff: truncated ? `${committedDiff.slice(0, limit)}\n...(diff truncated at ${limit} characters)` : committedDiff,
+                  truncated,
+                  commits: log.split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+                }
+              } catch (error) {
+                committed = { base: baseRef, error: error.message }
+              }
+            }
+            diff.branch = branch
+            diff.head = head
+          } catch {
+            /* not a repository: the working-tree diff already says so */
+          }
+        }
+        return pretty({ issue, git: { ...diff, committed } })
       },
     }),
     toolDefinition({
@@ -1990,6 +2328,131 @@ function registerWorkflowTools(ctx) {
           pending: args.identifier,
           next: 'Ask the user to choose Workflow → New builder, then pick this issue (or run the Builder role from the workflow menu). The new Builder binds to it automatically.',
         })
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_claim_issue',
+      description: 'Builder only: bind this Builder session (including a Builder subagent started by Architect proxy mode) to the Linear issue identifier it is executing.',
+      properties: {
+        identifier: { type: 'string', description: 'Linear issue identifier, such as ENG-142.' },
+      },
+      required: ['identifier'],
+      async run(args, exec) {
+        requireRole(exec, ['builder'], 'workflow_claim_issue')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        const identifier = String(args?.identifier ?? '').trim()
+        if (!parseIdentifier(identifier)) throw new WorkflowError(400, 'invalid-identifier', `"${identifier}" is not a Linear issue identifier such as ENG-142.`)
+        const sessionId = String(exec.agent.session.id)
+        await withState(workspace, async (state) => {
+          for (const [key, value] of Object.entries(state.builders)) {
+            if (key !== identifier && String(value?.sessionId) === sessionId) delete state.builders[key]
+          }
+          state.builders[identifier] = { sessionId, boundAt: Date.now(), title: null }
+          state.pendingBuilders = state.pendingBuilders.filter((item) => item !== identifier)
+        })
+        return pretty({ bound: true, issueId: identifier, sessionId })
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_delivery_state',
+      description: 'Read the recorded delivery state of a Linear issue: the last acceptance verdict and report (from a Reviewer subagent) and the Builder session currently bound to it. Builder reads this at the start of a dispatched execution to pick up review failures.',
+      properties: {
+        identifier: { type: 'string', description: 'Linear issue identifier.' },
+      },
+      required: ['identifier'],
+      async run(args, exec) {
+        requireRole(exec, ['architect', 'builder', 'reviewer'], 'workflow_delivery_state')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        const identifier = String(args?.identifier ?? '').trim()
+        const state = await loadState(workspace)
+        return pretty({
+          identifier,
+          review: state.deliveries?.[identifier]?.review ?? null,
+          builder: state.builders?.[identifier] ?? null,
+        })
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_record_review',
+      description: 'Reviewer (or Architect after receiving a Reviewer verdict): record the acceptance verdict for an issue so Builder reads the required fixes on a retry. Records PASS, FAIL or BLOCKED plus a short report.',
+      properties: {
+        identifier: { type: 'string', description: 'Linear issue identifier.' },
+        status: { type: 'string', enum: ['PASS', 'FAIL', 'BLOCKED'], description: 'Overall review verdict.' },
+        report: { type: 'string', description: 'The full verdict text, including failures and required fixes.' },
+      },
+      required: ['identifier', 'status'],
+      async run(args, exec) {
+        requireRole(exec, ['reviewer', 'architect'], 'workflow_record_review')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        const identifier = String(args?.identifier ?? '').trim()
+        const status = String(args?.status ?? '').toUpperCase()
+        if (!['PASS', 'FAIL', 'BLOCKED'].includes(status)) throw new WorkflowError(400, 'bad-review-status', 'status must be PASS, FAIL or BLOCKED.')
+        const report = String(args?.report ?? '').trim().slice(0, 20000)
+        const saved = await withState(workspace, async (state) => {
+          const previous = state.deliveries?.[identifier] ?? {}
+          const round = (Number.isFinite(previous?.review?.round) ? previous.review.round : 0) + 1
+          state.deliveries = state.deliveries || {}
+          state.deliveries[identifier] = {
+            ...previous,
+            review: { status, report, round, recordedAt: Date.now() },
+          }
+          return state.deliveries[identifier].review
+        })
+        return pretty({ ok: true, identifier, review: saved })
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_pr_status',
+      description: 'Read the open GitHub pull request for the current branch (or a branch you pass) and the CI status of its head commit: check-runs plus commit statuses summarised as success, pending, failure or none.',
+      properties: {
+        identifier: { type: 'string', description: 'Optional Linear issue identifier, for context only.' },
+        branch: { type: 'string', description: 'Optional branch name; defaults to the workspace checkout branch.' },
+      },
+      async run(args, exec) {
+        requireRole(exec, ['architect', 'builder', 'reviewer'], 'workflow_pr_status')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        return pretty(await githubPullStatus(workspace, { branch: args?.branch }))
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_pr_create',
+      description: 'Builder (or Architect): create a GitHub pull request for the current branch, or return the already-open PR for it. The branch must already be pushed; the current branch must not be the base branch.',
+      properties: {
+        identifier: { type: 'string', description: 'Linear issue identifier the pull request implements.' },
+        title: { type: 'string', description: 'Pull request title; defaults to the issue identifier.' },
+        body: { type: 'string', description: 'Pull request body; defaults to "Implements <identifier>.".' },
+        base: { type: 'string', description: 'Base branch; defaults to the repository default branch.' },
+        branch: { type: 'string', description: 'Head branch; defaults to the workspace checkout branch.' },
+        draft: { type: 'boolean', description: 'Open as a draft pull request.' },
+      },
+      required: ['identifier'],
+      async run(args, exec) {
+        requireRole(exec, ['architect', 'builder'], 'workflow_pr_create')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        return pretty(await githubCreatePull(workspace, args ?? {}))
+      },
+    }),
+    toolDefinition({
+      name: 'workflow_pr_merge',
+      description: 'Architect only: after acceptance passed, wait for the open pull request\'s CI checks to pass and then merge it. Returns merged:true, or a structured reason (no-open-pr, ci-failed, timeout, merge-not-allowed, github-not-configured) without merging anything.',
+      properties: {
+        identifier: { type: 'string', description: 'Linear issue identifier being delivered.' },
+        branch: { type: 'string', description: 'Optional branch name; defaults to the workspace checkout branch.' },
+        timeoutMs: { type: 'number', description: 'Maximum wait for CI and mergeable state in milliseconds (default 600000, max 1800000).' },
+        pollMs: { type: 'number', description: 'Polling interval in milliseconds (default 5000).' },
+        mergeMethod: { type: 'string', enum: ['squash', 'merge', 'rebase'], description: 'GitHub merge method; defaults to squash.' },
+      },
+      required: ['identifier'],
+      async run(args, exec) {
+        requireRole(exec, ['architect'], 'workflow_pr_merge')
+        const workspace = callingWorkspace(exec)
+        if (!workspace) throw new Error('This session has no working directory.')
+        return pretty(await githubWaitAndMerge(workspace, args ?? {}))
       },
     }),
     toolDefinition({

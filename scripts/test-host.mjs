@@ -36,6 +36,17 @@ const httpLog = []
 let teamsFixture = [{ id: 'team-1', key: 'PD', name: 'Personal' }]
 const credentials = {}
 
+// Mutable GitHub fixtures for the delivery tools (PR status / create / merge).
+const githubFixtures = {
+  pulls: [],
+  checkRuns: () => [],
+  combinedStatus: { state: 'success', statuses: [] },
+  checkPolls: 0,
+  mergeStatus: 200,
+  mergePayload: { sha: 'merge-sha-1', merged: true, message: 'Pull Request successfully merged' },
+  requests: [],
+}
+
 function linearNode(number, overrides = {}) {
   return {
     id: `issue-${number}`,
@@ -119,6 +130,47 @@ globalThis.fetch = async (url, init) => {
     }
     return jsonResponse({ data: {} })
   }
+  if (text.includes('api.github.com')) {
+    const url = new URL(text)
+    const path = url.pathname
+    const method = String(init?.method ?? 'GET').toUpperCase()
+    let parsedBody = null
+    try {
+      parsedBody = body ? JSON.parse(body) : null
+    } catch {
+      parsedBody = null
+    }
+    githubFixtures.requests.push({ method, path: path + url.search, body: parsedBody })
+    if (path.endsWith('/merge')) {
+      return jsonResponse(githubFixtures.mergePayload, githubFixtures.mergeStatus)
+    }
+    if (path.endsWith('/pulls') && method === 'POST') {
+      return jsonResponse({
+        number: 78,
+        html_url: 'https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH/pull/78',
+        title: parsedBody?.title ?? '',
+        state: 'open',
+        draft: Boolean(parsedBody?.draft),
+        head: { ref: parsedBody?.head ?? '', sha: 'created-head-sha' },
+        base: { ref: parsedBody?.base ?? '' },
+        mergeable: true,
+        mergeable_state: 'clean',
+        user: { login: 'tester' },
+        updated_at: '2026-12-24T00:00:00Z',
+      }, 201)
+    }
+    if (path.endsWith('/pulls') && method === 'GET') return jsonResponse(githubFixtures.pulls)
+    if (path.includes('/check-runs')) {
+      githubFixtures.checkPolls += 1
+      const runs = githubFixtures.checkRuns(githubFixtures.checkPolls)
+      return jsonResponse({ total_count: runs.length, check_runs: runs })
+    }
+    if (path.endsWith('/status')) return jsonResponse(githubFixtures.combinedStatus)
+    if (/\/repos\/[^/]+\/[^/]+$/.test(path)) {
+      return jsonResponse({ full_name: 'Peter-D-Work/ai-dev-workflow-for-DSH', default_branch: 'master', private: false, open_issues_count: 0, html_url: 'https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH' })
+    }
+    return jsonResponse({ message: 'not found' }, 404)
+  }
   return jsonResponse({ message: 'not found' }, 404)
 }
 
@@ -126,13 +178,15 @@ globalThis.fetch = async (url, init) => {
 /* Stub ctx                                                          */
 /* ---------------------------------------------------------------- */
 
-const workspace = { id: 'w1', path: REPO, sessionIds: ['s-arch', 's-bld', 's-std', 's-plan', 's-old'] }
+const workspace = { id: 'w1', path: REPO, sessionIds: ['s-arch', 's-bld', 's-std', 's-plan', 's-old', 's-sub-bld', 's-sub-rev'] }
 const sessions = new Map([
   ['s-arch', { id: 's-arch', header: { cwd: REPO, title: 'Architect' }, preset: 'architect' }],
   ['s-bld', { id: 's-bld', header: { cwd: REPO, title: 'Builder' }, preset: 'builder' }],
   ['s-std', { id: 's-std', header: { cwd: REPO, title: 'Standard' }, preset: 'standard' }],
   ['s-plan', { id: 's-plan', header: { cwd: REPO, title: 'Planner' }, preset: 'planner' }],
   ['s-old', { id: 's-old', header: { cwd: REPO, title: 'Legacy Planner' }, preset: 'planner' }],
+  ['s-sub-bld', { id: 's-sub-bld', header: { cwd: REPO, title: 'Builder subagent', parentSession: 's-arch' }, preset: 'builder' }],
+  ['s-sub-rev', { id: 's-sub-rev', header: { cwd: REPO, title: 'Reviewer subagent', parentSession: 's-arch' }, preset: 'reviewer' }],
 ])
 
 let handler = null
@@ -610,6 +664,129 @@ const issueReadsBefore = issueReads()
 const issueTool = await tools.get('workflow_issue').execute({ identifier: 'PD-137' }, { agent: { session: sessions.get('s-bld') } })
 check('workflow_issue still returns the issue body', JSON.parse(issueTool).issue?.description?.includes('Acceptance Criteria'))
 check('workflow_issue re-reads the issue instead of serving the poll cache', issueReads() === issueReadsBefore + 1, `${issueReads() - issueReadsBefore} issue reads`)
+
+/* ---------------------------------------------------------------- */
+/* Architect proxy mode: claim, review record, PR status/merge        */
+/* ---------------------------------------------------------------- */
+
+check(
+  'proxy delivery tools are registered',
+  ['workflow_claim_issue', 'workflow_delivery_state', 'workflow_record_review', 'workflow_pr_status', 'workflow_pr_create', 'workflow_pr_merge'].every((name) => tools.has(name)),
+  [...tools.keys()].join(','),
+)
+
+const subBuilderExec = { agent: { session: sessions.get('s-sub-bld') } }
+const subReviewerExec = { agent: { session: sessions.get('s-sub-rev') } }
+const architectExec = { agent: { session: sessions.get('s-arch') } }
+
+const claim = JSON.parse(await tools.get('workflow_claim_issue').execute({ identifier: 'PD-138' }, subBuilderExec))
+check('a Builder subagent can claim its issue', claim.bound === true && claim.issueId === 'PD-138', JSON.stringify(claim))
+const claimedDelivery = JSON.parse(await tools.get('workflow_delivery_state').execute({ identifier: 'PD-138' }, architectExec))
+check('the claimed issue is bound to the subagent session', claimedDelivery.builder?.sessionId === 's-sub-bld', JSON.stringify(claimedDelivery))
+
+let roleBlocked = false
+try {
+  await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138' }, subBuilderExec)
+} catch {
+  roleBlocked = true
+}
+check('Builder cannot merge a pull request', roleBlocked)
+roleBlocked = false
+try {
+  await tools.get('workflow_claim_issue').execute({ identifier: 'PD-138' }, { agent: { session: sessions.get('s-plan') } })
+} catch {
+  roleBlocked = true
+}
+check('Planner cannot claim a Builder issue', roleBlocked)
+
+const failedReview = JSON.parse(await tools.get('workflow_record_review').execute({ identifier: 'PD-138', status: 'FAIL', report: 'AC1 failed: missing test' }, subReviewerExec))
+check('Reviewer records a FAIL verdict', failedReview.review?.status === 'FAIL' && failedReview.review?.round === 1, JSON.stringify(failedReview))
+const deliveryForBuilder = JSON.parse(await tools.get('workflow_delivery_state').execute({ identifier: 'PD-138' }, subBuilderExec))
+check('Builder reads the recorded failure', deliveryForBuilder.review?.status === 'FAIL' && deliveryForBuilder.review.report.includes('AC1 failed'), JSON.stringify(deliveryForBuilder))
+const passedReview = JSON.parse(await tools.get('workflow_record_review').execute({ identifier: 'PD-138', status: 'PASS', report: 'All criteria pass' }, subReviewerExec))
+check('a fresh round increments the review round', passedReview.review?.round === 2 && passedReview.review?.status === 'PASS', JSON.stringify(passedReview))
+
+const reviewContext = JSON.parse(await tools.get('workflow_review_context').execute({ identifier: 'PD-137' }, subReviewerExec))
+check(
+  'review context includes committed branch diff metadata',
+  typeof reviewContext.git?.branch === 'string' && reviewContext.git.committed && typeof reviewContext.git.committed.base === 'string',
+  JSON.stringify({ branch: reviewContext.git?.branch, committed: reviewContext.git?.committed?.base }),
+)
+
+const pullFixture = {
+  number: 77,
+  html_url: 'https://github.com/Peter-D-Work/ai-dev-workflow-for-DSH/pull/77',
+  title: 'PD-138 proxy delivery',
+  state: 'open',
+  draft: false,
+  head: { ref: 'main', sha: 'deadbeef' },
+  base: { ref: 'master' },
+  mergeable: true,
+  mergeable_state: 'clean',
+  user: { login: 'tester' },
+  updated_at: '2026-12-24T00:00:00Z',
+}
+const passedCheck = [{ name: 'test', status: 'completed', conclusion: 'success', html_url: 'https://github.com/checks/1' }]
+githubFixtures.mergeStatus = 200
+githubFixtures.mergePayload = { sha: 'merge-sha-1', merged: true, message: 'Pull Request successfully merged' }
+githubFixtures.pulls = [pullFixture]
+githubFixtures.checkRuns = () => passedCheck
+githubFixtures.combinedStatus = { state: 'success', statuses: [] }
+
+const prStatus = JSON.parse(await tools.get('workflow_pr_status').execute({ identifier: 'PD-138' }, architectExec))
+check('PR status finds the open pull request', prStatus.configured === true && prStatus.pr?.number === 77, JSON.stringify(prStatus))
+check('CI check-runs are summarised as success', prStatus.ci?.state === 'success' && prStatus.ci.passed === 1 && prStatus.ci.total === 1, JSON.stringify(prStatus.ci))
+
+const existingPr = JSON.parse(await tools.get('workflow_pr_create').execute({ identifier: 'PD-138', title: 'PD-138 proxy delivery' }, subBuilderExec))
+check('PR create reuses an already-open pull request', existingPr.created === false && existingPr.pr?.number === 77, JSON.stringify(existingPr))
+
+githubFixtures.pulls = []
+const createdPr = JSON.parse(await tools.get('workflow_pr_create').execute({ identifier: 'PD-138', title: 'PD-138 proxy delivery', body: 'Proxy delivery for PD-138' }, subBuilderExec))
+check(
+  'PR create sends head and base when missing',
+  createdPr.created === true && createdPr.pr?.number === 78 && createdPr.pr?.base === 'master' && createdPr.pr?.head === 'main',
+  JSON.stringify(createdPr),
+)
+
+githubFixtures.pulls = [pullFixture]
+const mergeCallsBefore = githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).length
+const merged = JSON.parse(await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138', timeoutMs: 2000, pollMs: 50 }, architectExec))
+check('CI wait then merge succeeds', merged.merged === true && merged.reason === 'merged' && merged.pr?.number === 77 && merged.merge?.sha === 'merge-sha-1', JSON.stringify(merged))
+check(
+  'the merge request uses squash by default',
+  githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).length === mergeCallsBefore + 1
+    && githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).pop()?.body?.merge_method === 'squash',
+  JSON.stringify(githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).pop()),
+)
+
+githubFixtures.checkPolls = 0
+githubFixtures.checkRuns = (poll) => (poll < 2 ? [{ name: 'test', status: 'in_progress', conclusion: null }] : passedCheck)
+const waited = JSON.parse(await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138', timeoutMs: 2000, pollMs: 50 }, architectExec))
+check('merge waits for pending CI to pass', waited.merged === true && githubFixtures.checkPolls >= 2, JSON.stringify({ merged: waited.merged, polls: githubFixtures.checkPolls }))
+
+githubFixtures.checkRuns = () => [{ name: 'test', status: 'completed', conclusion: 'failure' }]
+const mergeCallsBeforeFail = githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).length
+const failedMerge = JSON.parse(await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138', timeoutMs: 1000, pollMs: 50 }, architectExec))
+check('failing CI is never merged', failedMerge.merged === false && failedMerge.reason === 'ci-failed' && githubFixtures.requests.filter((entry) => entry.path.endsWith('/merge')).length === mergeCallsBeforeFail, JSON.stringify(failedMerge))
+
+githubFixtures.checkRuns = () => [{ name: 'test', status: 'in_progress', conclusion: null }]
+const timedOut = JSON.parse(await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138', timeoutMs: 600, pollMs: 100 }, architectExec))
+check('pending CI times out instead of merging', timedOut.merged === false && timedOut.reason === 'timeout', JSON.stringify(timedOut))
+
+githubFixtures.pulls = []
+const noPr = JSON.parse(await tools.get('workflow_pr_merge').execute({ identifier: 'PD-138', timeoutMs: 600, pollMs: 100 }, architectExec))
+check('a project without an open PR is a no-op for merge', noPr.merged === false && noPr.reason === 'no-open-pr', JSON.stringify(noPr))
+
+// Static preset contract: Architect may spawn builder/reviewer; the exact
+// dispatch prompts and tool names are present.
+const patchText = await readFile(join(REPO, 'cordis.patch.yml'), 'utf8')
+const architectSection = patchText.slice(patchText.indexOf('id: preset-workflow-architect'), patchText.indexOf('id: preset-workflow-builder'))
+const builderSection = patchText.slice(patchText.indexOf('id: preset-workflow-builder'), patchText.indexOf('id: preset-workflow-reviewer'))
+const reviewerSection = patchText.slice(patchText.indexOf('id: preset-workflow-reviewer'), patchText.indexOf('id: preset-workflow-viewer'))
+check('Architect subagent allowlist includes builder and reviewer', /allowedAgentPresets:[\s\S]*?- builder[\s\S]*?- reviewer/.test(architectSection))
+check('Architect prompt defines managed delivery with exact prompts', architectSection.includes('执行（ISSUE-ID）') && architectSection.includes('验收（ISSUE-ID）') && architectSection.includes('workflow_pr_merge'))
+check('Builder prompt handles dispatched execution and auto push', builderSection.includes('执行（ISSUE-ID）') && builderSection.includes('git push -u origin HEAD') && builderSection.includes('workflow_claim_issue'))
+check('Reviewer prompt handles acceptance and records the verdict', reviewerSection.includes('验收（ISSUE-ID）') && reviewerSection.includes('workflow_record_review'))
 
 /* ---------------------------------------------------------------- */
 /* Invalid input stays a clean error                                 */
